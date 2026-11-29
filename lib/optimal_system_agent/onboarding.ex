@@ -762,6 +762,8 @@ defmodule OptimalSystemAgent.Onboarding do
      "https://console.groq.com/keys"},
     {"deepseek", "DeepSeek", "Strong reasoning, low cost", "bring_your_own", "DEEPSEEK_API_KEY",
      "https://platform.deepseek.com/api_keys"},
+    {"silk", "Silk Compute", "Hosted open-weight models", "bring_your_own", "SILK_API_KEY",
+     "https://platform.silkcompute.com"},
     {"mistral", "Mistral", "European models", "bring_your_own", "MISTRAL_API_KEY",
      "https://console.mistral.ai/api-keys"},
     {"cohere", "Cohere", "Command models", "bring_your_own", "COHERE_API_KEY",

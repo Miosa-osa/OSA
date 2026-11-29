@@ -81,6 +81,11 @@ defmodule OptimalSystemAgent.Providers.OpenAICompatProvider do
       default_url: "https://api.perplexity.ai",
       default_model: "sonar-pro"
     },
+    silk: %{
+      default_url: "https://api.silkcompute.com",
+      default_model: "deepseek-v4.1-flash-1017-uncensored",
+      available_models: {OptimalSystemAgent.Providers.SilkModels, :available_models}
+    },
     mistral: %{
       default_url: "https://api.mistral.ai/v1",
       default_model: OptimalSystemAgent.Providers.MistralModels.default_model(),
