@@ -9,6 +9,8 @@ defmodule OptimalSystemAgent.Providers.SilkModels do
     glm-5.3-uncensored
     glm-5.3-flash-uncensored
     hy4-uncensored
+    deepseek-v4.1-flash-1017
+    kimi-k3.1-pro
   )
 
   def available_models(key \\ nil) do
