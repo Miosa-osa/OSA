@@ -1035,13 +1035,16 @@ defmodule OptimalSystemAgent.Onboarding do
         fetch_openai_models("https://optimal.miosa.ai/v1", api_key)
 
       "silk" ->
-        models =
-          opts
-          |> Keyword.get(:api_key)
-          |> OptimalSystemAgent.Providers.SilkModels.available_models()
-          |> Enum.map(&%{id: &1, name: &1, ctx: 1_048_576, tools: true})
+        ids =
+          case OptimalSystemAgent.Providers.SilkModels.fetch(Keyword.get(opts, :api_key)) do
+            {:ok, ids} -> {:ok, ids}
+            {:error, :unauthorized} -> {:error, "Silk Compute did not accept this key"}
+            {:error, _unreachable} -> {:ok, OptimalSystemAgent.Providers.SilkModels.published()}
+          end
 
-        {:ok, models}
+        with {:ok, ids} <- ids do
+          {:ok, Enum.map(ids, &%{id: &1, name: &1, ctx: 1_048_576, tools: true})}
+        end
 
       "surplus" ->
         # Surplus' catalog endpoint is public and changes as marketplace

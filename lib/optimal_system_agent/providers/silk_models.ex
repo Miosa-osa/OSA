@@ -13,7 +13,25 @@ defmodule OptimalSystemAgent.Providers.SilkModels do
     kimi-k3.1-pro
   )
 
+  @doc "The models Silk publishes, for when its model list cannot be read."
+  def published, do: @fallback
+
+  @doc """
+  The model ids the account can use. Falls back to the published list when Silk
+  cannot be reached, so a picker still lists the models offline.
+  """
   def available_models(key \\ nil) do
+    case fetch(key) do
+      {:ok, ids} -> ids
+      {:error, _reason} -> published()
+    end
+  end
+
+  @doc """
+  Reads the account's model list. `{:error, :unauthorized}` means Silk refused
+  the key (401 or 403); any other error means Silk could not be read.
+  """
+  def fetch(key \\ nil) do
     with key when is_binary(key) and key != "" <-
            key || Application.get_env(:optimal_system_agent, :silk_api_key),
          url = String.trim_trailing(OpenAICompatProvider.base_url(:silk), "/") <> "/models",
@@ -26,9 +44,12 @@ defmodule OptimalSystemAgent.Providers.SilkModels do
              receive_timeout: 2_000
            ),
          [_ | _] = ids <- model_ids(body) do
-      ids
+      {:ok, ids}
     else
-      _ -> @fallback
+      {:ok, %{status: status}} when status in [401, 403] -> {:error, :unauthorized}
+      {:ok, %{status: status}} -> {:error, {:status, status}}
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :no_models}
     end
   end
 

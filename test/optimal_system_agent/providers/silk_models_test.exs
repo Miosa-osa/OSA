@@ -125,4 +125,31 @@ defmodule OptimalSystemAgent.Providers.SilkModelsTest do
 
     assert SilkModels.model_ids(%{"error" => %{}}) == []
   end
+
+  test "setup refuses a key Silk rejects, and lists the published models when Silk is unreachable" do
+    {:ok, _} = Application.ensure_all_started(:bandit)
+    {:ok, _} = Application.ensure_all_started(:req)
+
+    server =
+      start_supervised!(
+        {Bandit, plug: {LocalSilk, {self(), ["hy4-uncensored"]}}, ip: {127, 0, 0, 1}, port: 0}
+      )
+
+    {:ok, {_, port}} = ThousandIsland.listener_info(server)
+    set_provider_config(:silk_url, "http://127.0.0.1:#{port}")
+
+    assert SilkModels.fetch("wrong-key") == {:error, :unauthorized}
+
+    assert OptimalSystemAgent.Onboarding.model_list("silk", api_key: "wrong-key") ==
+             {:error, "Silk Compute did not accept this key"}
+
+    set_provider_config(:silk_url, "http://127.0.0.1:1")
+
+    assert {:ok, offline} =
+             OptimalSystemAgent.Onboarding.model_list("silk", api_key: "fixture-key")
+
+    assert Enum.map(offline, & &1.id) == SilkModels.published()
+    assert length(SilkModels.published()) == 7
+    assert SilkModels.available_models("fixture-key") == SilkModels.published()
+  end
 end
