@@ -79,6 +79,11 @@ defmodule OptimalSystemAgent.Providers.SilkModelsTest do
 
     {:ok, {_, port}} = ThousandIsland.listener_info(server)
     set_provider_config(:silk_url, "http://127.0.0.1:#{port}")
+
+    assert {:ok, setup_models} =
+             OptimalSystemAgent.Onboarding.model_list("silk", api_key: "fixture-key")
+
+    assert Enum.map(setup_models, & &1.id) == models
     set_provider_config(:silk_api_key, "fixture-key")
 
     assert {:ok, %{configured?: true, available_models: ^models}} = Registry.provider_info(:silk)

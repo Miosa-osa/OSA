@@ -11,9 +11,9 @@ defmodule OptimalSystemAgent.Providers.SilkModels do
     hy4-uncensored
   )
 
-  def available_models do
+  def available_models(key \\ nil) do
     with key when is_binary(key) and key != "" <-
-           Application.get_env(:optimal_system_agent, :silk_api_key),
+           key || Application.get_env(:optimal_system_agent, :silk_api_key),
          url = String.trim_trailing(OpenAICompatProvider.base_url(:silk), "/") <> "/models",
          {:ok, %{status: 200, body: body}} <-
            Req.get(url,

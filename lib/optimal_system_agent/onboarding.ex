@@ -1034,6 +1034,15 @@ defmodule OptimalSystemAgent.Onboarding do
         api_key = Keyword.get(opts, :api_key) || System.get_env("MIOSA_API_KEY")
         fetch_openai_models("https://optimal.miosa.ai/v1", api_key)
 
+      "silk" ->
+        models =
+          opts
+          |> Keyword.get(:api_key)
+          |> OptimalSystemAgent.Providers.SilkModels.available_models()
+          |> Enum.map(&%{id: &1, name: &1, ctx: 1_048_576, tools: true})
+
+        {:ok, models}
+
       "surplus" ->
         # Surplus' catalog endpoint is public and changes as marketplace
         # inventory changes. Keep the curated shortlist first, then expose the
