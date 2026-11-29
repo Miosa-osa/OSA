@@ -278,6 +278,7 @@ provider_map = %{
   "fireworks" => :fireworks,
   "deepseek" => :deepseek,
   "mistral" => :mistral,
+  "silk" => :silk,
   "cerebras" => :cerebras,
   "google" => :google,
   "cohere" => :cohere,
@@ -346,6 +347,7 @@ config :optimal_system_agent,
   google_api_key: System.get_env("GOOGLE_API_KEY"),
   deepseek_api_key: System.get_env("DEEPSEEK_API_KEY"),
   mistral_api_key: System.get_env("MISTRAL_API_KEY"),
+  silk_api_key: System.get_env("SILK_API_KEY"),
   together_api_key: System.get_env("TOGETHER_API_KEY"),
   fireworks_api_key: System.get_env("FIREWORKS_API_KEY"),
   replicate_api_key: System.get_env("REPLICATE_API_KEY"),
@@ -610,6 +612,9 @@ config :optimal_system_agent,
 
          :fireworks ->
            System.get_env("FIREWORKS_MODEL")
+
+         :silk ->
+           System.get_env("SILK_MODEL")
 
          :mistral ->
            System.get_env("MISTRAL_MODEL")

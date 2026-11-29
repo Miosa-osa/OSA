@@ -1853,7 +1853,15 @@ defmodule OptimalSystemAgent.Providers.OpenAICompat do
   # "off") is mapped down via openai_reasoning_effort/1 — never passed raw.
   # For non-reasoning models this is a no-op.
   defp maybe_add_reasoning(body, model, opts) do
-    case reasoning_decision(model, opts) do
+    decision =
+      if opts[:provider] == :silk do
+        effort = opts[:reasoning_effort] || opts[:effort] || current_effort()
+        {OptimalSystemAgent.Providers.SilkModels.reasoning_effort(effort), :silk}
+      else
+        reasoning_decision(model, opts)
+      end
+
+    case decision do
       {nil, _source} ->
         body
 

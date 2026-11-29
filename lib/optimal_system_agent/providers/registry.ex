@@ -65,6 +65,7 @@ defmodule OptimalSystemAgent.Providers.Registry do
                  deepseek: {:compat, :deepseek},
                  perplexity: {:compat, :perplexity},
                  mistral: {:compat, :mistral},
+                 silk: {:compat, :silk},
                  openrouter: {:compat, :openrouter},
                  surplus: {:compat, :surplus},
 

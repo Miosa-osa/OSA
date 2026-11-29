@@ -762,6 +762,8 @@ defmodule OptimalSystemAgent.Onboarding do
      "https://console.groq.com/keys"},
     {"deepseek", "DeepSeek", "Strong reasoning, low cost", "bring_your_own", "DEEPSEEK_API_KEY",
      "https://platform.deepseek.com/api_keys"},
+    {"silk", "Silk Compute", "Hosted open-weight models", "bring_your_own", "SILK_API_KEY",
+     "https://platform.silkcompute.com"},
     {"mistral", "Mistral", "European models", "bring_your_own", "MISTRAL_API_KEY",
      "https://console.mistral.ai/api-keys"},
     {"cohere", "Cohere", "Command models", "bring_your_own", "COHERE_API_KEY",
@@ -1031,6 +1033,18 @@ defmodule OptimalSystemAgent.Onboarding do
         # provider can list its models without re-supplying the key.
         api_key = Keyword.get(opts, :api_key) || System.get_env("MIOSA_API_KEY")
         fetch_openai_models("https://optimal.miosa.ai/v1", api_key)
+
+      "silk" ->
+        ids =
+          case OptimalSystemAgent.Providers.SilkModels.fetch(Keyword.get(opts, :api_key)) do
+            {:ok, ids} -> {:ok, ids}
+            {:error, :unauthorized} -> {:error, "Silk Compute did not accept this key"}
+            {:error, _unreachable} -> {:ok, OptimalSystemAgent.Providers.SilkModels.published()}
+          end
+
+        with {:ok, ids} <- ids do
+          {:ok, Enum.map(ids, &%{id: &1, name: &1, ctx: 1_048_576, tools: true})}
+        end
 
       "surplus" ->
         # Surplus' catalog endpoint is public and changes as marketplace
