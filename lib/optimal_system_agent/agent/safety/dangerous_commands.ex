@@ -333,10 +333,12 @@ defmodule OptimalSystemAgent.Agent.Safety.DangerousCommands do
       # servers running on the host. We can't know which one is a shell, so scan
       # their string arguments for the same hard-blocked patterns. The breaker
       # must apply to mcp_* tools even in :full/bypass tier.
+      # Only an argument named as a path is read as one: an MCP tool's other
+      # strings are IDs, titles and content, not delete targets.
       String.starts_with?(name, "mcp__") ->
         case check_command_classified(shell_text(args)) do
           {:blocked, _, _} = blocked -> blocked
-          :ok -> check_path_classified(path_text(args))
+          :ok -> check_path_classified(named_path(args))
         end
 
       true ->
@@ -370,6 +372,16 @@ defmodule OptimalSystemAgent.Agent.Safety.DangerousCommands do
 
   defp path_text(text) when is_binary(text), do: text
   defp path_text(_), do: ""
+
+  defp named_path(args) when is_map(args) do
+    val =
+      Map.get(args, "path") || Map.get(args, "target") ||
+        Map.get(args, :path) || Map.get(args, :target)
+
+    if is_binary(val), do: val, else: ""
+  end
+
+  defp named_path(_), do: ""
 
   defp first_string(args) do
     args |> Map.values() |> Enum.find(&is_binary/1)
@@ -562,6 +574,11 @@ defmodule OptimalSystemAgent.Agent.Safety.DangerousCommands do
     trimmed = String.trim(path)
 
     cond do
+      # No path given: expanding "" would name the working folder, which is the
+      # home folder for a chat working there.
+      trimmed == "" ->
+        :ok
+
       trimmed in ["/", "~", "~/", "/*", "*", ".", "..", "$HOME"] ->
         {:blocked, "deleting a root/home path is never permitted", :catastrophic}
 
