@@ -12,6 +12,9 @@
 #   osa resume [id]        Resume a specific session (or pick one)
 #   osa stop               Stop the background backend daemon
 #   osa setup              Run the setup wizard
+#   osa repair [--latest]  Repair a conflicted source checkout and rebuild
+#   osa uninstall [--purge] [--yes]
+#                          Stop OSA daemons and remove installed OSA files
 #   osa update             Update in place (your local edits are preserved:
 #                          stashed → rebased onto latest → reapplied), then launch
 #   osa update --discard-local
@@ -229,6 +232,7 @@ SCRIPT_DIR="$(cd "$(dirname "$SCRIPT")" && pwd)"
 # $OSA_HOME/current at a new build via an atomic symlink swap, and — when
 # present — that symlink is what `osa` follows on every subsequent launch.
 OSA_HOME="${OSA_HOME:-${HOME}/.osa}"
+_OSA_GLOBAL_HOME="$OSA_HOME"
 
 # m9 fix: "is onboarding done" must be the SAME check the app uses
 # (Onboarding.first_run?/0, lib/optimal_system_agent/onboarding.ex ~L53-61):
@@ -293,14 +297,126 @@ elif [ -L "$OSA_HOME/current" ] && [ -f "$OSA_HOME/current/mix.exs" ]; then
   ROOT="$OSA_HOME/current"
 elif [ -f "${HOME}/.osa/project_root" ]; then
   ROOT="$(cat "${HOME}/.osa/project_root")"
+elif [ "${1:-}" = "uninstall" ]; then
+  ROOT=""
 else
   echo -e "${RED}Error: Cannot find OSA project root.${RESET}"
   echo "Run the installer: curl -fsSL https://raw.githubusercontent.com/Miosa-osa/OSA/main/scripts/install.sh | sh"
   exit 1
 fi
 
-TUI_DIR="$ROOT/priv/rust/tui"
-TUI_BIN="$TUI_DIR/target/release/osagent"
+TUI_DIR="${ROOT:+${ROOT}/priv/rust/tui}"
+TUI_BIN="${TUI_DIR:+${TUI_DIR}/target/release/osagent}"
+
+# git wrapper pinned to the checkout being checked, repaired, or updated.
+_ug() { git -C "$ROOT" "$@"; }
+
+# True when $ROOT has an unfinished git rebase, merge, or cherry-pick.
+_git_in_progress_op() {
+  [ -n "${ROOT:-}" ] && [ -e "$ROOT/.git" ] && command -v git >/dev/null 2>&1 || return 1
+  local git_dir
+  git_dir="$(_ug rev-parse --git-dir 2>/dev/null || true)"
+  [ -n "$git_dir" ] || return 1
+  case "$git_dir" in
+    /*) ;;
+    *) git_dir="$ROOT/$git_dir" ;;
+  esac
+  [ -d "$git_dir/rebase-merge" ] || [ -d "$git_dir/rebase-apply" ] || \
+    [ -f "$git_dir/MERGE_HEAD" ] || [ -f "$git_dir/CHERRY_PICK_HEAD" ]
+}
+
+# Unique newline-separated paths with unmerged index entries or git conflict
+# markers in tracked source files.
+_list_conflicted_files() {
+  [ -n "${ROOT:-}" ] && [ -e "$ROOT/.git" ] && command -v git >/dev/null 2>&1 || return 0
+  {
+    _ug ls-files -u 2>/dev/null | cut -f2-
+    _ug grep -lE '^(<<<<<<< |>>>>>>> )' -- lib/ config/ bin/ mix.exs priv/rust/tui/src/ 2>/dev/null || true
+  } | awk 'NF && !seen[$0]++'
+}
+
+# Pre-boot guard: refuse to compile or start the daemon when the checkout has
+# unresolved git conflicts, pointing the user straight to `osa repair`.
+_check_source_conflicts() {
+  [ -n "${ROOT:-}" ] && [ -e "$ROOT/.git" ] && command -v git >/dev/null 2>&1 || return 0
+  local files="" in_op=0
+  files="$(_list_conflicted_files)"
+  _git_in_progress_op && in_op=1
+  if [ -z "$files" ] && [ "$in_op" -eq 0 ]; then
+    return 0
+  fi
+
+  echo -e "${RED}✗${RESET} ${BOLD}OSA cannot start: unresolved git merge conflicts were found in ${ROOT}.${RESET}" >&2
+  if [ -n "$files" ]; then
+    echo -e "  ${DIM}Conflicted file(s):${RESET}" >&2
+    printf '%s\n' "$files" | head -20 | sed 's/^/    /' >&2
+  fi
+  if [ "$in_op" -eq 1 ]; then
+    echo -e "  ${DIM}A git rebase, merge, or cherry-pick is still in progress.${RESET}" >&2
+  fi
+  echo "" >&2
+  echo -e "  ${BOLD}To fix this automatically (saves a backup patch first):${RESET}" >&2
+  echo -e "    ${CYAN}osa repair${RESET}" >&2
+  echo -e "  ${DIM}To also pull the latest upstream version while repairing:${RESET}" >&2
+  echo -e "    ${CYAN}osa repair --latest${RESET}" >&2
+  echo -e "  ${DIM}Or to remove OSA cleanly:${RESET}" >&2
+  echo -e "    ${CYAN}osa uninstall${RESET}" >&2
+  return 1
+}
+
+# Save a best-effort backup diff of the current dirty/conflicted tree under
+# $OSA_HOME/backups/<prefix>-<timestamp>-<pid>.patch. Never fails on binaries
+# or unmerged entries. Echoes the written path when non-empty.
+_backup_dirty_checkout() {
+  local prefix="${1:-repair}" backup_dir backup_file status_out diff_out
+  backup_dir="${_OSA_GLOBAL_HOME:-$OSA_HOME}/backups"
+  mkdir -p "$backup_dir" 2>/dev/null || return 0
+  backup_file="${backup_dir}/${prefix}-$(date +%Y%m%d-%H%M%S)-$$.patch"
+
+  status_out="$(_ug status --short 2>/dev/null || true)"
+  diff_out="$(_ug diff --binary HEAD 2>/dev/null || _ug diff 2>/dev/null || true)"
+  if [ -z "$status_out" ] && [ -z "$diff_out" ]; then
+    return 0
+  fi
+
+  {
+    printf '# OSA checkout backup (%s)\n' "$prefix"
+    printf '# Root: %s\n' "$ROOT"
+    printf '# HEAD: %s\n' "$(_ug rev-parse HEAD 2>/dev/null || echo unknown)"
+    if [ -n "$status_out" ]; then
+      printf '# Status:\n'
+      printf '%s\n' "$status_out" | sed 's/^/#   /'
+    fi
+    printf '\n'
+    if [ -n "$diff_out" ]; then
+      printf '%s\n' "$diff_out"
+    fi
+  } > "$backup_file" 2>/dev/null || return 0
+
+  if [ -s "$backup_file" ]; then
+    echo "$backup_file"
+  else
+    rm -f "$backup_file" 2>/dev/null || true
+  fi
+}
+
+# Abort any unfinished git merge/rebase/cherry-pick, clear unmerged index
+# entries, restore clean tracked files from HEAD, and verify zero conflict
+# markers remain. Leaves .gitignore build directories untouched.
+_clean_conflicted_tree() {
+  _ug rebase --abort >/dev/null 2>&1 || true
+  _ug merge --abort >/dev/null 2>&1 || true
+  _ug cherry-pick --abort >/dev/null 2>&1 || true
+  _ug reset --merge HEAD >/dev/null 2>&1 || _ug reset --mixed HEAD >/dev/null 2>&1 || true
+  _ug checkout -- . >/dev/null 2>&1 || true
+  if [ -n "$(_ug ls-files -u 2>/dev/null || true)" ]; then
+    _ug read-tree --reset -u HEAD >/dev/null 2>&1 || true
+  fi
+  if [ -n "$(_list_conflicted_files)" ] || _git_in_progress_op; then
+    return 1
+  fi
+  return 0
+}
 
 # ── osa run: the headless agent ───────────────────────────────────
 # No TUI, no daemon, no wizard, no workspace auto-isolation: a run keeps its
@@ -310,6 +426,9 @@ TUI_BIN="$TUI_DIR/target/release/osagent"
 # to itself on fd 3; mix's compile output and anything else go to stderr. The
 # workspace is the launch directory, exported above as OSA_ORIGINAL_CWD.
 if [ "${1:-}" = "run" ]; then
+  if declare -F _check_source_conflicts >/dev/null 2>&1; then
+    _check_source_conflicts || exit 1
+  fi
   shift
   exec 3>&1 1>&2
   export OSA_EVENT_FD=3
@@ -351,7 +470,7 @@ done
 # user escape hatch). `--dev` also bypasses: the dev profile is a single
 # fixed instance on 19001.
 _OSA_AUTO_WS=0
-if [ -z "$_EXPLICIT_PORT" ] && [ "${OSA_HOME:-${HOME}/.osa}" = "${HOME}/.osa" ]; then
+if [ "${1:-}" != "uninstall" ] && [ "${1:-}" != "repair" ] && [ -z "$_EXPLICIT_PORT" ] && [ "${OSA_HOME:-${HOME}/.osa}" = "${HOME}/.osa" ]; then
   _dev_flag=0
   for _a in "$@"; do [ "$_a" = "--dev" ] && _dev_flag=1; done
   if [ "$_dev_flag" -eq 0 ]; then
@@ -419,7 +538,7 @@ export OSA_HTTP_PORT="$PORT"
 # Seed a symlink so the workspace inherits global credentials automatically.
 # Users who want per-workspace credentials just replace the symlink with a
 # real file.
-if [ "$OSA_HOME" != "${HOME}/.osa" ] && [ -f "${HOME}/.osa/.env" ] && [ ! -e "$OSA_HOME/.env" ]; then
+if [ "${1:-}" != "uninstall" ] && [ "${1:-}" != "repair" ] && [ "$OSA_HOME" != "${HOME}/.osa" ] && [ -f "${HOME}/.osa/.env" ] && [ ! -e "$OSA_HOME/.env" ]; then
   ln -s "${HOME}/.osa/.env" "$OSA_HOME/.env" 2>/dev/null || true
 fi
 
@@ -431,7 +550,9 @@ RUN_DIR="$OSA_HOME/run"
 PID_FILE="$RUN_DIR/backend.pid"
 PORT_FILE="$RUN_DIR/backend.port"
 LOG_FILE="$LOG_DIR/backend.log"
-mkdir -p "$LOG_DIR" "$RUN_DIR"
+if [ "${1:-}" != "uninstall" ] && [ "${1:-}" != "repair" ]; then
+  mkdir -p "$LOG_DIR" "$RUN_DIR"
+fi
 
 HEALTH_URL="http://localhost:${PORT}/health"
 
@@ -819,7 +940,7 @@ start_daemon() {
     setsid bash -c 'echo $$ > "'"$PID_FILE"'"; cd "'"$ROOT"'"; exec mix osa.serve' \
       >"$LOG_FILE" 2>&1 < /dev/null &
   else
-    ( cd "$ROOT" && nohup mix osa.serve >"$LOG_FILE" 2>&1 < /dev/null & echo $! > "$PID_FILE" )
+    ( cd "$ROOT" || exit 1; nohup mix osa.serve >"$LOG_FILE" 2>&1 < /dev/null & echo $! > "$PID_FILE" )
     disown 2>/dev/null || true
   fi
   echo "$PORT" > "$PORT_FILE"
@@ -843,6 +964,8 @@ print_help() {
   echo -e "    ${CYAN}osa resume${RESET} ${DIM}[id]${RESET}      Resume a specific session ${DIM}(or pick one)${RESET}"
   echo -e "    ${CYAN}osa stop${RESET}             Stop the background backend daemon"
   echo -e "    ${CYAN}osa setup${RESET}            Run the setup wizard ${DIM}(provider / API keys)${RESET}"
+  echo -e "    ${CYAN}osa repair${RESET} ${DIM}[--latest]${RESET} Repair a conflicted source checkout and rebuild"
+  echo -e "    ${CYAN}osa uninstall${RESET} ${DIM}[--purge] [--yes]${RESET} Stop daemons and remove installed OSA files"
   echo -e "    ${CYAN}osa update${RESET}           Update in place ${DIM}— your local edits are preserved${RESET}"
   echo -e "                         ${DIM}(stashed → rebased onto latest → reapplied), then launch${RESET}"
   echo -e "    ${CYAN}osa update --discard-local${RESET} ${DIM}Pristine tree; local changes stashed, not reapplied${RESET}"
@@ -924,9 +1047,6 @@ warn_overdrive() {
 # failure loudly but leaves you on the new commit. For the rollback-safe path
 # (stage in $OSA_HOME/versions/<rev>, build, boot-probe, then atomic symlink
 # swap — see bin/osa-update) use `osa update --staged`.
-
-# git wrapper pinned to the checkout being updated.
-_ug() { git -C "$ROOT" "$@"; }
 
 # Build the checkout. Every step is checked: the old version piped each command
 # into `tail -3`, so `$?` was tail's and a hard compile failure was reported as
@@ -1021,6 +1141,7 @@ _update_print_stash_recovery() {
   echo -e "  ${BOLD}Your local changes are saved and recoverable:${RESET}" >&2
   echo -e "    stash name: ${BOLD}${YELLOW}${name}${RESET}" >&2
   echo -e "    list it:    ${CYAN}git -C '$ROOT' stash list${RESET}" >&2
+  echo -e "    inspect it: ${CYAN}git -C '$ROOT' stash show -p stash@{0}${RESET}" >&2
   echo -e "    restore it: ${CYAN}git -C '$ROOT' stash apply stash@{0}${RESET}" >&2
   echo -e "  ${DIM}Nothing was deleted. The stash is NOT dropped automatically.${RESET}" >&2
 }
@@ -1121,6 +1242,7 @@ _update_reexec_if_updater_changed() {
   export OSA_UPDATE_DIRTY="${_ur_dirty:-0}"
   export OSA_UPDATE_DISCARD="${_ur_discard:-0}"
   export OSA_UPDATE_STASH_NAME="${_ur_stash_name:-}"
+  export OSA_UPDATE_STASH_CONFLICT="${_ur_stash_conflict:-0}"
 
   exec "$new" update ${1+"$@"}
   # Only reached if exec itself failed.
@@ -1135,6 +1257,7 @@ _update_reexec_if_updater_changed() {
 _update_after_pull() {
   local old_ver="$1" head_rev="$2" new_ver="$3" new_rev="$4"
   local restored="$5" dirty="$6" discard_local="$7" stash_name="$8"
+  local stash_conflict="${9:-0}"
 
   _update_build || return 1
   _update_verify_tui "$new_ver" || return 1
@@ -1150,6 +1273,9 @@ _update_after_pull() {
   fi
   if [ "$restored" = "1" ]; then
     echo -e "${GREEN}✓${RESET} Your local changes were reintegrated cleanly."
+  elif [ "$stash_conflict" = "1" ]; then
+    echo -e "${YELLOW}⚠${RESET} Updated cleanly to v${new_ver} without reapplying your conflicting local edits."
+    _update_print_stash_recovery "$stash_name"
   elif [ "$dirty" = "1" ] && [ "$discard_local" = "1" ]; then
     echo -e "${YELLOW}⚠${RESET} Local changes were set aside and NOT reapplied (--discard-local)."
     _update_print_stash_recovery "$stash_name"
@@ -1202,14 +1328,16 @@ do_update_source() {
       "${OSA_UPDATE_OLD_VER:-unknown}" "${OSA_UPDATE_HEAD_REV:-?}" \
       "${OSA_UPDATE_NEW_VER:-unknown}" "${OSA_UPDATE_NEW_REV:-?}" \
       "${OSA_UPDATE_RESTORED:-0}" "${OSA_UPDATE_DIRTY:-0}" \
-      "${OSA_UPDATE_DISCARD:-0}" "${OSA_UPDATE_STASH_NAME:-}"
+      "${OSA_UPDATE_DISCARD:-0}" "${OSA_UPDATE_STASH_NAME:-}" \
+      "${OSA_UPDATE_STASH_CONFLICT:-0}"
     return $?
   fi
 
-  local discard_local=0 _a
+  local discard_local=0 assume_yes=0 discard_confirmed=0 _a
   for _a in "$@"; do
     case "$_a" in
       --discard-local) discard_local=1 ;;
+      --yes|-y) assume_yes=1 ;;
     esac
   done
 
@@ -1220,11 +1348,56 @@ do_update_source() {
 
   # ── (c) Not a git checkout: we cannot check for updates AT ALL. Say exactly
   # that instead of rebuilding and calling it "up to date".
-  if [ ! -d "$ROOT/.git" ] || ! command -v git >/dev/null 2>&1; then
+  if [ ! -e "$ROOT/.git" ] || ! command -v git >/dev/null 2>&1; then
     echo -e "${RED}✗${RESET} ${BOLD}Not updated.${RESET} ${ROOT} is not a git checkout (or git is unavailable)," >&2
     echo -e "  ${DIM}so there is no remote to compare against and nothing to pull.${RESET}" >&2
     echo -e "  ${DIM}Reinstall with: ${RESET}${CYAN}curl -fsSL https://raw.githubusercontent.com/Miosa-osa/OSA/main/scripts/install.sh | sh${RESET}" >&2
     return 1
+  fi
+
+  # Handle an already-conflicted tree before detached-HEAD checks or git stash
+  # push (git stash push refuses to run on an unmerged index).
+  local pre_conflicts="" pre_in_op=0 discard_backup=""
+  pre_conflicts="$(_list_conflicted_files)"
+  _git_in_progress_op && pre_in_op=1
+  if [ -n "$pre_conflicts" ] || [ "$pre_in_op" -eq 1 ]; then
+    if [ "$discard_local" -eq 1 ]; then
+      if [ "$assume_yes" -eq 0 ]; then
+        if [ ! -t 0 ]; then
+          echo -e "${RED}✗${RESET} ${BOLD}Not updated.${RESET} --discard-local needs interactive confirmation or --yes;" >&2
+          echo -e "  ${DIM}refusing to clear conflicted local edits non-interactively.${RESET}" >&2
+          return 1
+        fi
+        echo -e "${YELLOW}⚠${RESET} ${BOLD}--discard-local${RESET}: this checkout has unresolved conflicts that will be backed up and cleared:"
+        _ug status --short 2>/dev/null | head -20 | sed 's/^/    /'
+        printf "  %bType 'discard' to continue (anything else aborts):%b " "$BOLD" "$RESET"
+        local _pre_reply=""
+        read -r _pre_reply || true
+        if [ "$_pre_reply" != "discard" ]; then
+          echo -e "${YELLOW}⚠${RESET} ${BOLD}Not updated.${RESET} Aborted at your request; nothing was changed."
+          return 1
+        fi
+        discard_confirmed=1
+      fi
+      discard_backup="$(_backup_dirty_checkout "discard-local")"
+      if [ -n "$discard_backup" ]; then
+        echo -e "${CYAN}→${RESET} Backed up conflicted working tree diff to ${BOLD}${discard_backup}${RESET}"
+      fi
+      echo -e "${CYAN}→${RESET} Clearing existing git conflicts before updating..."
+      if ! _clean_conflicted_tree; then
+        echo -e "${RED}✗${RESET} ${BOLD}Not updated.${RESET} Could not clear git conflicts in ${ROOT}." >&2
+        echo -e "  ${DIM}Run ${RESET}${CYAN}osa repair --latest${RESET}${DIM} to reset cleanly to origin.${RESET}" >&2
+        return 1
+      fi
+    else
+      echo -e "${RED}✗${RESET} ${BOLD}Not updated.${RESET} ${ROOT} already has unresolved git merge conflicts." >&2
+      if [ -n "$pre_conflicts" ]; then
+        printf '%s\n' "$pre_conflicts" | head -20 | sed 's/^/    /' >&2
+      fi
+      echo -e "  ${DIM}Repair and pull latest: ${RESET}${CYAN}osa repair --latest${RESET}" >&2
+      echo -e "  ${DIM}Or reset local edits and update: ${RESET}${CYAN}osa update --discard-local${RESET}" >&2
+      return 1
+    fi
   fi
 
   # ── Branch / upstream resolution. A detached HEAD or an untracked branch is
@@ -1366,11 +1539,11 @@ do_update_source() {
   stash_name="osa-update-$(date +%Y%m%d-%H%M%S)"
   _osa_stash_commit=""
 
-  if [ "$dirty" -eq 1 ] && [ "$discard_local" -eq 1 ]; then
+  if [ "$dirty" -eq 1 ] && [ "$discard_local" -eq 1 ] && [ "$discard_confirmed" -eq 0 ] && [ "$assume_yes" -eq 0 ]; then
     # Opt-out. Still a stash, never a delete: "discard" here means "do not
     # reapply", so the work remains recoverable by name.
     if [ ! -t 0 ]; then
-      echo -e "${RED}✗${RESET} ${BOLD}Not updated.${RESET} --discard-local needs an interactive confirmation;" >&2
+      echo -e "${RED}✗${RESET} ${BOLD}Not updated.${RESET} --discard-local needs interactive confirmation or --yes;" >&2
       echo -e "  ${DIM}refusing to set aside local work non-interactively.${RESET}" >&2
       return 1
     fi
@@ -1430,8 +1603,9 @@ do_update_source() {
   new_ver="$(cat "$ROOT/VERSION" 2>/dev/null || echo "$old_ver")"
   new_rev="$(_ug rev-parse --short HEAD 2>/dev/null || echo '?')"
 
-  # ── Restore local work. A conflicting apply NEVER drops the stash.
-  local restored=0 apply_out=""
+  # ── Restore local work. A conflicting apply NEVER drops the stash and NEVER
+  # leaves conflict markers or unmerged index entries in the working tree.
+  local restored=0 stash_conflict=0 apply_out=""
   if [ "$stashed" -eq 1 ] && [ "$discard_local" -eq 1 ]; then
     # Confirmed opt-out: the work stays in the named stash, deliberately not
     # reapplied. It is set aside, never deleted.
@@ -1444,37 +1618,33 @@ do_update_source() {
         _ug stash drop >/dev/null 2>&1 || true
       fi
     else
-      # (b) Updated, but the user's work needs manual resolution. The tree now
-      # holds conflict markers and the stash is intact — both are recoverable,
-      # and we refuse to build or launch on top of a conflicted tree.
-      echo "" >&2
-      echo -e "${YELLOW}⚠${RESET} ${BOLD}Updated to v${new_ver} (${new_rev}), but your local changes did not reapply cleanly.${RESET}" >&2
-      printf '%s\n' "$apply_out" | sed 's/^/    /' >&2
-      _update_print_stash_recovery "$stash_name"
-      echo -e "  ${DIM}Resolve the conflicts in ${ROOT}, then run ${RESET}${CYAN}osa${RESET}${DIM} again.${RESET}" >&2
-      echo -e "  ${DIM}To take the updated tree WITHOUT your changes (they stay in the stash above):${RESET}" >&2
-      echo -e "    ${CYAN}git -C '$ROOT' checkout -- . && git -C '$ROOT' clean -fd${RESET}" >&2
-      return 1
+      # Local edits are already safely stored in $stash_name in refs/stash.
+      # Roll back the conflicted apply immediately so OSA stays compilable and
+      # runnable on the updated checkout.
+      stash_conflict=1
+      echo -e "${YELLOW}⚠${RESET} Local edits conflicted with v${new_ver} (${new_rev}); restoring the clean updated tree." >&2
+      if ! _clean_conflicted_tree; then
+        echo -e "${RED}✗${RESET} ${BOLD}Not updated cleanly.${RESET} Could not clear conflict markers after stash apply failed." >&2
+        _update_print_stash_recovery "$stash_name"
+        echo -e "  ${DIM}Run ${RESET}${CYAN}osa repair${RESET}${DIM} to reset the checkout cleanly.${RESET}" >&2
+        return 1
+      fi
     fi
   fi
 
   # ── Hand off to the updater we just pulled, if the pull replaced it.
   #
-  # Deliberately placed HERE — after the stash has been reapplied and dropped,
-  # before anything is built. Re-exec'ing earlier would carry a live stash and
-  # an unrestored working tree across a process boundary for no benefit; by
-  # this line the user's work is already back in the tree and the only thing
-  # left to do (build → verify → restart → report) is precisely the part whose
-  # bugs the new script fixes. If the apply conflicted we returned above and
-  # never get here, so a re-exec can never strand an unapplied stash.
+  # Deliberately placed HERE, after the stash has been resolved (reapplied or
+  # safely left in refs/stash with a clean tree) and before anything is built.
   _ur_old_ver="$old_ver"; _ur_head_rev="$head_rev"
   _ur_new_ver="$new_ver"; _ur_new_rev="$new_rev"
   _ur_restored="$restored"; _ur_dirty="$dirty"
   _ur_discard="$discard_local"; _ur_stash_name="$stash_name"
+  _ur_stash_conflict="$stash_conflict"
   _update_reexec_if_updater_changed "$pre_fp" ${_osa_update_argv[@]+"${_osa_update_argv[@]}"} || return 1
 
   _update_after_pull "$old_ver" "$head_rev" "$new_ver" "$new_rev" \
-    "$restored" "$dirty" "$discard_local" "$stash_name"
+    "$restored" "$dirty" "$discard_local" "$stash_name" "$stash_conflict"
   return $?
 }
 
@@ -1590,6 +1760,392 @@ pad_version() {
     }'
 }
 
+# ── Repair and uninstall helpers ──────────────────────────────────
+
+_canonical_path() {
+  local p="${1:-}"
+  [ -n "$p" ] || return 1
+  if command -v readlink >/dev/null 2>&1 && readlink -f "$p" >/dev/null 2>&1; then
+    readlink -f "$p"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$p" 2>/dev/null
+  else
+    printf '%s\n' "$p"
+  fi
+}
+
+_stop_pid_from_file() {
+  local pf="$1" pid n=0
+  [ -f "$pf" ] || return 0
+  pid="$(tr -d '[:space:]' < "$pf" 2>/dev/null || true)"
+  case "$pid" in
+    ''|*[!0-9]*)
+      rm -f "$pf" "$(dirname "$pf")/backend.port" 2>/dev/null || true
+      return 0
+      ;;
+  esac
+  if [ "$pid" -gt 1 ] && [ "$pid" -ne "$$" ] && kill -0 "$pid" 2>/dev/null; then
+    echo -e "${CYAN}→${RESET} Stopping OSA backend (pid ${pid})..."
+    kill -TERM -- "-${pid}" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+    while [ "$n" -lt 20 ]; do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.25
+      n=$((n + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -KILL -- "-${pid}" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+    fi
+  fi
+  rm -f "$pf" "$(dirname "$pf")/backend.port" 2>/dev/null || true
+}
+
+_stop_osa_daemons_for_home() {
+  local osa_home="$1" pf
+  _stop_pid_from_file "$osa_home/run/backend.pid"
+  for pf in "$osa_home"/workspaces/*/run/backend.pid; do
+    [ -f "$pf" ] || continue
+    _stop_pid_from_file "$pf"
+  done
+  if [ -f "${PID_FILE:-}" ] && [ "$PID_FILE" != "$osa_home/run/backend.pid" ]; then
+    _stop_pid_from_file "$PID_FILE"
+  fi
+  # Only probe PORT when OSA itself answers /health AND the caller either uses
+  # the default ~/.osa home or explicitly named OSA_PORT.
+  if [ "$osa_home" = "${HOME}/.osa" ] || [ -n "${_EXPLICIT_PORT:-}" ]; then
+    if backend_healthy; then
+      _stop_backend_confirmed quiet || true
+    fi
+  fi
+}
+
+_is_managed_clone_path() {
+  local raw="${1:-}" osa_home="${2:-}"
+  [ -n "$raw" ] && [ -n "$osa_home" ] || return 1
+  local target home_real share_dir
+  target="$(_canonical_path "$raw" 2>/dev/null || printf '%s' "$raw")"
+  home_real="$(_canonical_path "$osa_home" 2>/dev/null || printf '%s' "$osa_home")"
+  share_dir="$(_canonical_path "${HOME}/.local/share/osa" 2>/dev/null || printf '%s' "${HOME}/.local/share/osa")"
+  target="${target%/}"
+  home_real="${home_real%/}"
+  share_dir="${share_dir%/}"
+  [ -n "$target" ] && [ "$target" != "/" ] && [ "$target" != "${HOME%/}" ] || return 1
+  case "$target" in
+    "${home_real}/"*) return 0 ;;
+    "${share_dir}"|"${share_dir}/"*) return 0 ;;
+  esac
+  return 1
+}
+
+_link_points_to_osa() {
+  local link="$1" osa_home="$2" root_dir="${3:-}"
+  [ -L "$link" ] || return 1
+  local raw_target resolved home_real root_real share_dir cand
+  raw_target="$(readlink "$link" 2>/dev/null || true)"
+  resolved="$(_canonical_path "$link" 2>/dev/null || printf '%s' "$raw_target")"
+  home_real="$(_canonical_path "$osa_home" 2>/dev/null || printf '%s' "$osa_home")"
+  share_dir="$(_canonical_path "${HOME}/.local/share/osa" 2>/dev/null || printf '%s' "${HOME}/.local/share/osa")"
+  root_real=""
+  if [ -n "$root_dir" ]; then
+    root_real="$(_canonical_path "$root_dir" 2>/dev/null || printf '%s' "$root_dir")"
+  fi
+
+  for cand in "$raw_target" "$resolved"; do
+    [ -n "$cand" ] || continue
+    case "$cand" in
+      "${osa_home%/}/"*|"${home_real%/}/"*) return 0 ;;
+      "${share_dir%/}/"*) return 0 ;;
+    esac
+    if [ -n "$root_dir" ]; then
+      case "$cand" in
+        "${root_dir%/}/"*|"${root_real%/}/"*) return 0 ;;
+      esac
+    fi
+  done
+  return 1
+}
+
+# Repair a broken/conflicted OSA source checkout before any mix compile or
+# daemon boot. Saves a backup diff under $OSA_HOME/backups/ before resetting.
+do_repair() {
+  local latest=0 arg
+  for arg in "$@"; do
+    case "$arg" in
+      --latest) latest=1 ;;
+      -h|--help)
+        echo "Usage: osa repair [--latest]"
+        echo "  Clear unresolved git merge conflicts in the OSA checkout, back up"
+        echo "  dirty diffs under \$OSA_HOME/backups/, and rebuild."
+        echo "  --latest  Also fetch origin and sync to the latest upstream branch."
+        return 0
+        ;;
+      *)
+        echo -e "${RED}✗${RESET} Unknown option for osa repair: ${arg}" >&2
+        echo -e "  ${DIM}Usage:${RESET} ${CYAN}osa repair [--latest]${RESET}" >&2
+        return 1
+        ;;
+    esac
+  done
+
+  local osa_home="${_OSA_GLOBAL_HOME:-$OSA_HOME}"
+  echo -e "${CYAN}→${RESET} Repairing OSA checkout ${DIM}(${ROOT})${RESET}..."
+
+  # Best-effort daemon shutdown before modifying the tree or recompiling.
+  _stop_osa_daemons_for_home "$osa_home"
+
+  if [ -n "${ROOT:-}" ] && [ -e "$ROOT/.git" ] && command -v git >/dev/null 2>&1; then
+    local conflicts="" in_op=0 dirty=0 backup_file=""
+    conflicts="$(_list_conflicted_files)"
+    _git_in_progress_op && in_op=1
+    [ -n "$(_ug status --porcelain 2>/dev/null || true)" ] && dirty=1
+
+    if [ -n "$conflicts" ] || [ "$in_op" -eq 1 ] || [ "$latest" -eq 1 ]; then
+      if [ "$dirty" -eq 1 ] || [ -n "$conflicts" ] || [ "$in_op" -eq 1 ]; then
+        backup_file="$(_backup_dirty_checkout "repair")"
+        if [ -n "$backup_file" ]; then
+          echo -e "${CYAN}→${RESET} Backed up working tree diff to ${BOLD}${backup_file}${RESET}"
+        fi
+      fi
+
+      if [ -n "$conflicts" ] || [ "$in_op" -eq 1 ]; then
+        echo -e "${CYAN}→${RESET} Clearing git conflicts and restoring clean tracked files..."
+        _clean_conflicted_tree || true
+      fi
+
+      if [ "$latest" -eq 1 ]; then
+        echo -e "${CYAN}→${RESET} Fetching latest upstream from origin..."
+        if ! _ug fetch --quiet --tags origin; then
+          echo -e "${RED}✗${RESET} Could not fetch from origin in ${ROOT}." >&2
+          return 1
+        fi
+        local default_branch target_ref cur_branch prev_rev
+        default_branch="$(_ug symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##' || true)"
+        [ -n "$default_branch" ] || default_branch="main"
+        target_ref="origin/${default_branch}"
+        if ! _ug rev-parse --verify --quiet "${target_ref}^{commit}" >/dev/null 2>&1; then
+          echo -e "${RED}✗${RESET} Remote ref ${target_ref} not found in ${ROOT}." >&2
+          return 1
+        fi
+        prev_rev="$(_ug rev-parse --short HEAD 2>/dev/null || echo unknown)"
+        cur_branch="$(_ug symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+        if [ -z "$cur_branch" ]; then
+          _ug checkout -B "$default_branch" "$target_ref" >/dev/null 2>&1 || {
+            echo -e "${RED}✗${RESET} Could not check out ${target_ref}." >&2
+            return 1
+          }
+        elif ! _ug merge --ff-only "$target_ref" >/dev/null 2>&1; then
+          echo -e "${YELLOW}⚠${RESET} Resetting ${cur_branch} (${prev_rev}) to ${target_ref} (previous commit stays in git reflog)."
+          _ug reset --hard "$target_ref" >/dev/null 2>&1 || {
+            echo -e "${RED}✗${RESET} Could not reset to ${target_ref}." >&2
+            return 1
+          }
+        fi
+        echo -e "${GREEN}✓${RESET} Synced checkout to ${target_ref} ($(_ug rev-parse --short HEAD 2>/dev/null || echo '?'))."
+      fi
+    fi
+
+    local remaining=""
+    remaining="$(_list_conflicted_files)"
+    if [ -n "$remaining" ] || _git_in_progress_op; then
+      echo -e "${RED}✗${RESET} ${BOLD}Conflicts still remain in ${ROOT}:${RESET}" >&2
+      [ -n "$remaining" ] && printf '%s\n' "$remaining" | head -20 | sed 's/^/    /' >&2
+      echo -e "  ${DIM}If conflict markers were committed locally, run: ${RESET}${CYAN}osa repair --latest${RESET}" >&2
+      return 1
+    fi
+    echo -e "${GREEN}✓${RESET} Source checkout verified clean (zero conflict markers)."
+  fi
+
+  if command -v mix >/dev/null 2>&1; then
+    echo -e "${CYAN}→${RESET} Compiling Elixir backend..."
+    if [ ! -d "$ROOT/deps" ]; then
+      if ! (cd "$ROOT" && mix deps.get); then
+        echo -e "${RED}✗${RESET} mix deps.get failed during repair." >&2
+        return 1
+      fi
+    fi
+    if ! (cd "$ROOT" && mix compile); then
+      echo -e "${RED}✗${RESET} mix compile failed during repair." >&2
+      return 1
+    fi
+  fi
+
+  if [ -n "${TUI_DIR:-}" ] && [ -f "$TUI_DIR/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
+    local need_tui=0 tree_ver tui_ver
+    tree_ver="$(_norm_version "$(_tree_version)")"
+    if [ ! -x "$TUI_BIN" ]; then
+      need_tui=1
+    elif [ -n "$tree_ver" ]; then
+      tui_ver="$(_norm_version "$(_tui_binary_version || true)")"
+      if [ -z "$tui_ver" ] || [ "$tui_ver" != "$tree_ver" ]; then
+        need_tui=1
+      fi
+    fi
+    if [ "$need_tui" -eq 1 ]; then
+      echo -e "${CYAN}→${RESET} Rebuilding TUI..."
+      if ! (cd "$TUI_DIR" && cargo build --release); then
+        echo -e "${RED}✗${RESET} TUI build failed during repair." >&2
+        return 1
+      fi
+    fi
+  fi
+
+  echo -e "${GREEN}✓${RESET} ${BOLD}OSA checkout repaired and ready.${RESET}"
+  return 0
+}
+
+# Stop running OSA daemons and remove installed OSA binaries, symlinks, and
+# managed install files. Preserves user config/sessions unless --purge is set.
+do_uninstall() {
+  local purge=0 assume_yes=0 arg
+  for arg in "$@"; do
+    case "$arg" in
+      --purge) purge=1 ;;
+      --yes|-y) assume_yes=1 ;;
+      -h|--help)
+        echo "Usage: osa uninstall [--purge] [--yes]"
+        echo "  Stop OSA daemons and remove installed launchers and managed files."
+        echo "  Preserves \$OSA_HOME/.env, config.json, and sessions by default."
+        echo "  --purge   Also delete \$OSA_HOME (including .env, config.json, sessions)."
+        echo "  --yes,-y  Skip interactive confirmation."
+        return 0
+        ;;
+      *)
+        echo -e "${RED}✗${RESET} Unknown option for osa uninstall: ${arg}" >&2
+        echo -e "  ${DIM}Usage:${RESET} ${CYAN}osa uninstall [--purge] [--yes]${RESET}" >&2
+        return 1
+        ;;
+    esac
+  done
+
+  local osa_home="${_OSA_GLOBAL_HOME:-$OSA_HOME}"
+  local sys_bin_dir="${OSA_SYSTEM_BIN_DIR:-/usr/local/bin}"
+  local recorded_root=""
+  if [ -f "$osa_home/project_root" ]; then
+    recorded_root="$(cat "$osa_home/project_root" 2>/dev/null || true)"
+  fi
+
+  if [ "$assume_yes" -eq 0 ]; then
+    if [ ! -t 0 ]; then
+      echo -e "${RED}✗${RESET} Uninstall requires confirmation. Pass ${CYAN}--yes${RESET} (or run interactively) to proceed." >&2
+      return 1
+    fi
+    echo -e "${BOLD}OSA Uninstall${RESET}"
+    echo -e "  Will stop running OSA daemons and remove installed launchers and managed files under ${osa_home}."
+    if [ "$purge" -eq 1 ]; then
+      echo -e "  ${YELLOW}--purge:${RESET} will also delete ${osa_home} (including .env, config.json, and sessions)."
+    else
+      echo -e "  ${DIM}Will preserve .env, config.json, and sessions under ${osa_home} (pass --purge to delete them).${RESET}"
+    fi
+    printf "  %bProceed with uninstall? [y/N]%b " "$BOLD" "$RESET"
+    local reply=""
+    read -r reply || true
+    case "$reply" in
+      y|Y|yes|YES) ;;
+      *)
+        echo -e "${DIM}Uninstall cancelled.${RESET}"
+        return 0
+        ;;
+    esac
+  fi
+
+  _stop_osa_daemons_for_home "$osa_home"
+
+  # Remove installed launcher symlinks pointing to OSA.
+  local link
+  for link in \
+    "${HOME}/.local/bin/osa" \
+    "${HOME}/.local/bin/osagent" \
+    "${HOME}/bin/osa" \
+    "${HOME}/bin/osagent"; do
+    if _link_points_to_osa "$link" "$osa_home" "${ROOT:-}" || _link_points_to_osa "$link" "$osa_home" "$recorded_root"; then
+      rm -f "$link"
+      echo -e "${GREEN}✓${RESET} Removed ${link}"
+    fi
+  done
+
+  for link in "${sys_bin_dir}/osa" "${sys_bin_dir}/osagent"; do
+    if _link_points_to_osa "$link" "$osa_home" "${ROOT:-}" || _link_points_to_osa "$link" "$osa_home" "$recorded_root"; then
+      if rm -f "$link" 2>/dev/null; then
+        echo -e "${GREEN}✓${RESET} Removed ${link}"
+      else
+        echo -e "${YELLOW}⚠${RESET} Could not remove ${link} (try: sudo rm -f '${link}')" >&2
+      fi
+    fi
+  done
+
+  # Remove OSA-owned launchers and binaries inside $OSA_HOME/bin.
+  local bin_item
+  for bin_item in \
+    "$osa_home/bin/osa" \
+    "$osa_home/bin/osa.bak" \
+    "$osa_home/bin/osa.new" \
+    "$osa_home/bin/osagent-tui"; do
+    if [ -e "$bin_item" ] || [ -L "$bin_item" ]; then
+      rm -f "$bin_item"
+      echo -e "${GREEN}✓${RESET} Removed ${bin_item}"
+    fi
+  done
+  rmdir "$osa_home/bin" 2>/dev/null || true
+
+  # Remove staged versions, prebuilt release, and runtime metadata.
+  local item
+  for item in \
+    "$osa_home/current" \
+    "$osa_home/previous" \
+    "$osa_home/versions" \
+    "$osa_home/release" \
+    "$osa_home/release_root" \
+    "$osa_home/version" \
+    "$osa_home/install_mode" \
+    "$osa_home/project_root" \
+    "$osa_home/.update.lock.d" \
+    "$osa_home/run"; do
+    if [ -e "$item" ] || [ -L "$item" ]; then
+      rm -rf "$item"
+      echo -e "${GREEN}✓${RESET} Removed ${item}"
+    fi
+  done
+
+  # Remove managed source clones ONLY inside $OSA_HOME or ~/.local/share/osa.
+  local cand
+  for cand in "$osa_home/agent" "${HOME}/.local/share/osa" "${ROOT:-}" "$recorded_root"; do
+    [ -n "$cand" ] && [ -e "$cand" ] || continue
+    if _is_managed_clone_path "$cand" "$osa_home"; then
+      rm -rf "$cand"
+      echo -e "${GREEN}✓${RESET} Removed managed checkout ${cand}"
+    fi
+  done
+
+  # Never delete a user's arbitrary developer checkout outside managed paths.
+  local dev_root="${ROOT:-$recorded_root}"
+  if [ -n "$dev_root" ] && [ -d "$dev_root" ] && ! _is_managed_clone_path "$dev_root" "$osa_home"; then
+    if [ -e "$dev_root/.git" ] && command -v git >/dev/null 2>&1; then
+      git -C "$dev_root" worktree prune >/dev/null 2>&1 || true
+    fi
+    echo -e "${DIM}Preserved developer checkout at: ${dev_root}${RESET}"
+    echo -e "${DIM}Remove it manually if you no longer need the source tree.${RESET}"
+  fi
+
+  if [ "$purge" -eq 1 ]; then
+    local home_real user_home_real
+    home_real="$(_canonical_path "$osa_home" 2>/dev/null || printf '%s' "$osa_home")"
+    user_home_real="$(_canonical_path "$HOME" 2>/dev/null || printf '%s' "$HOME")"
+    if [ -n "$home_real" ] && [ "$home_real" != "/" ] && [ "$home_real" != "$user_home_real" ]; then
+      rm -rf "$osa_home"
+      echo -e "${GREEN}✓${RESET} Purged ${osa_home}"
+    else
+      echo -e "${RED}✗${RESET} Refusing to purge unsafe path: ${osa_home}" >&2
+      return 1
+    fi
+  else
+    if [ -d "$osa_home" ]; then
+      echo -e "${DIM}Preserved user data under ${osa_home} (.env, config.json, sessions). Pass --purge to delete everything.${RESET}"
+    fi
+  fi
+
+  echo -e "${GREEN}✓${RESET} ${BOLD}OSA uninstalled.${RESET}"
+  return 0
+}
+
 # ── Launch-verb pre-translation (verbs → TUI flags, then launch) ───
 #
 # `overdrive` / `continue` / `resume` are launch verbs: they are rewritten to
@@ -1681,8 +2237,21 @@ case "${1:-}" in
     ;;
 
   setup)
+    _check_source_conflicts || exit 1
     echo -e "${CYAN}→${RESET} Running setup wizard..."
     (cd "$ROOT" && mix osa.setup.wizard)
+    exit $?
+    ;;
+
+  repair)
+    shift || true
+    do_repair "$@"
+    exit $?
+    ;;
+
+  uninstall)
+    shift || true
+    do_uninstall "$@"
     exit $?
     ;;
 
@@ -1729,10 +2298,20 @@ case "${1:-}" in
       # to the launch path as if it had succeeded.
       do_update_source ${_update_args[@]+"${_update_args[@]}"} || exit $?
     fi
+    # Strip update-only flags before falling through to TUI launch.
+    _post_update_args=()
+    for _a in "$@"; do
+      case "$_a" in
+        --discard-local|--yes|-y|--staged|--rollback|--dry-run) ;;
+        *) _post_update_args+=("$_a") ;;
+      esac
+    done
+    set -- ${_post_update_args[@]+"${_post_update_args[@]}"}
     # fall through to the default launch
     ;;
 
   serve)
+    _check_source_conflicts || exit 1
     echo -e "${CYAN}→${RESET} Starting backend (foreground)..."
     (cd "$ROOT" && mix local.hex --force --if-missing >/dev/null 2>&1 || true)
     (cd "$ROOT" && mix local.rebar --force --if-missing >/dev/null 2>&1 || true)
@@ -1742,6 +2321,7 @@ case "${1:-}" in
     ;;
 
   doctor)
+    _check_source_conflicts || exit 1
     shift
     # Forward flags (currently --config / --all) as an Elixir list of strings.
     DOCTOR_ARGS=$(printf '"%s",' "$@")
@@ -1758,6 +2338,7 @@ case "${1:-}" in
   # it reports on. The exit code is propagated so a scripted
   # `osa auth logout <provider>` that did nothing cannot look like a success.
   auth)
+    _check_source_conflicts || exit 1
     shift
     (cd "$ROOT" && mix run --no-start -e "
       case OptimalSystemAgent.CLI.Auth.run(System.argv()) do
@@ -1781,6 +2362,7 @@ case "${1:-}" in
   # loopback call, so booting the OTP tree would make the status screen slower
   # than the thing it reports on.
   usage)
+    _check_source_conflicts || exit 1
     shift
     (cd "$ROOT" && mix run --no-start -e "
       case OptimalSystemAgent.CLI.Usage.run(System.argv()) do
@@ -1791,6 +2373,7 @@ case "${1:-}" in
     ;;
 
   logout)
+    _check_source_conflicts || exit 1
     shift
     (cd "$ROOT" && mix run --no-start -e "
       case OptimalSystemAgent.CLI.Auth.run([\"logout\" | System.argv()]) do
@@ -1810,12 +2393,14 @@ case "${1:-}" in
     ;;
 
   opencomputers)
+    _check_source_conflicts || exit 1
     shift
     (cd "$ROOT" && mix run --no-start -e "OptimalSystemAgent.CLI.opencomputers(System.argv())" -- "$@")
     exit $?
     ;;
 
   remote)
+    _check_source_conflicts || exit 1
     shift
     (cd "$ROOT" && mix run --no-start -e "OptimalSystemAgent.CLI.remote(System.argv())" -- "$@")
     exit $?
@@ -1828,6 +2413,8 @@ case "${1:-}" in
 esac
 
 # ── Default: warm the daemon, then launch the TUI ────────────────
+
+_check_source_conflicts || exit 1
 
 detect_pkg
 
