@@ -311,6 +311,9 @@ cat > "$LAUNCHER" <<'LAUNCHER_EOF'
 #   osa resume [id]        Resume a specific session (or pick one)
 #   osa stop               Stop the background backend daemon
 #   osa setup              Configure provider / API keys
+#   osa repair             Stop stale daemons and verify or guide install repair
+#   osa uninstall [--purge] [--yes]
+#                          Stop OSA daemons and remove installed OSA files
 #   osa update             Update in place, show what's new, then launch
 #   osa doctor             Run backend health checks
 #   osa serve              Run the backend in the foreground (headless API)
@@ -342,7 +345,9 @@ RUN_DIR="$OSA_HOME/run"
 PID_FILE="$RUN_DIR/backend.pid"
 PORT_FILE="$RUN_DIR/backend.port"
 LOG_FILE="$LOG_DIR/backend.log"
-mkdir -p "$LOG_DIR" "$RUN_DIR"
+if [ "${1:-}" != "uninstall" ]; then
+  mkdir -p "$LOG_DIR" "$RUN_DIR"
+fi
 
 # ── Colors (OSA blue identity) ───────────────────────────────────
 if [ -t 1 ]; then
@@ -350,6 +355,254 @@ if [ -t 1 ]; then
   YELLOW='\033[0;33m'; RED='\033[0;31m'; CYAN='\033[0;36m'; RESET='\033[0m'
 else
   BOLD=''; DIM=''; GREEN=''; YELLOW=''; RED=''; CYAN=''; RESET=''
+fi
+
+# ── Uninstall and repair helpers (run before any daemon boot) ────
+_osa_canonical_path() {
+  _ocp_p="${1:-}"
+  [ -n "$_ocp_p" ] || return 1
+  if command -v readlink >/dev/null 2>&1 && readlink -f "$_ocp_p" >/dev/null 2>&1; then
+    readlink -f "$_ocp_p"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$_ocp_p" 2>/dev/null
+  else
+    printf '%s\n' "$_ocp_p"
+  fi
+}
+
+_osa_stop_pidfile() {
+  _osp_pf="$1"
+  [ -f "$_osp_pf" ] || return 0
+  _osp_pid="$(tr -d '[:space:]' < "$_osp_pf" 2>/dev/null || true)"
+  case "$_osp_pid" in
+    ''|*[!0-9]*)
+      rm -f "$_osp_pf" "$(dirname "$_osp_pf")/backend.port" 2>/dev/null || true
+      return 0
+      ;;
+  esac
+  if [ "$_osp_pid" -gt 1 ] && [ "$_osp_pid" -ne "$$" ] && kill -0 "$_osp_pid" 2>/dev/null; then
+    printf "  ${CYAN}→${RESET} Stopping OSA backend (pid %s)...\n" "$_osp_pid"
+    kill -TERM -- "-${_osp_pid}" 2>/dev/null || kill -TERM "$_osp_pid" 2>/dev/null || true
+    _osp_n=0
+    while [ "$_osp_n" -lt 20 ]; do
+      kill -0 "$_osp_pid" 2>/dev/null || break
+      sleep 0.25
+      _osp_n=$((_osp_n + 1))
+    done
+    if kill -0 "$_osp_pid" 2>/dev/null; then
+      kill -KILL -- "-${_osp_pid}" 2>/dev/null || kill -KILL "$_osp_pid" 2>/dev/null || true
+    fi
+  fi
+  rm -f "$_osp_pf" "$(dirname "$_osp_pf")/backend.port" 2>/dev/null || true
+}
+
+_osa_is_managed_clone() {
+  _omc_raw="${1:-}"
+  _omc_home="${2:-}"
+  [ -n "$_omc_raw" ] && [ -n "$_omc_home" ] || return 1
+  _omc_target="$(_osa_canonical_path "$_omc_raw" 2>/dev/null || printf '%s' "$_omc_raw")"
+  _omc_home_real="$(_osa_canonical_path "$_omc_home" 2>/dev/null || printf '%s' "$_omc_home")"
+  _omc_share="$(_osa_canonical_path "${HOME}/.local/share/osa" 2>/dev/null || printf '%s' "${HOME}/.local/share/osa")"
+  _omc_target="${_omc_target%/}"
+  _omc_home_real="${_omc_home_real%/}"
+  _omc_share="${_omc_share%/}"
+  [ -n "$_omc_target" ] && [ "$_omc_target" != "/" ] && [ "$_omc_target" != "${HOME%/}" ] || return 1
+  case "$_omc_target" in
+    "${_omc_home_real}/"*) return 0 ;;
+    "${_omc_share}"|"${_omc_share}/"*) return 0 ;;
+  esac
+  return 1
+}
+
+_osa_link_points_to_osa() {
+  _olp_link="$1"
+  _olp_home="$2"
+  _olp_extra="${3:-}"
+  [ -L "$_olp_link" ] || return 1
+  _olp_raw="$(readlink "$_olp_link" 2>/dev/null || true)"
+  _olp_res="$(_osa_canonical_path "$_olp_link" 2>/dev/null || printf '%s' "$_olp_raw")"
+  _olp_home_real="$(_osa_canonical_path "$_olp_home" 2>/dev/null || printf '%s' "$_olp_home")"
+  _olp_share="$(_osa_canonical_path "${HOME}/.local/share/osa" 2>/dev/null || printf '%s' "${HOME}/.local/share/osa")"
+  _olp_extra_real=""
+  if [ -n "$_olp_extra" ]; then
+    _olp_extra_real="$(_osa_canonical_path "$_olp_extra" 2>/dev/null || printf '%s' "$_olp_extra")"
+  fi
+  for _olp_cand in "$_olp_raw" "$_olp_res"; do
+    [ -n "$_olp_cand" ] || continue
+    case "$_olp_cand" in
+      "${_olp_home%/}/"*|"${_olp_home_real%/}/"*) return 0 ;;
+      "${_olp_share%/}/"*) return 0 ;;
+    esac
+    if [ -n "$_olp_extra" ]; then
+      case "$_olp_cand" in
+        "${_olp_extra%/}/"*|"${_olp_extra_real%/}/"*) return 0 ;;
+      esac
+    fi
+  done
+  return 1
+}
+
+do_uninstall() {
+  _du_purge=0
+  _du_yes=0
+  for _du_arg in "$@"; do
+    case "$_du_arg" in
+      --purge) _du_purge=1 ;;
+      --yes|-y) _du_yes=1 ;;
+      -h|--help)
+        printf 'Usage: osa uninstall [--purge] [--yes]\n'
+        printf '  Stop OSA daemons and remove installed launchers and managed files.\n'
+        printf '  Preserves $OSA_HOME/.env, config.json, and sessions by default.\n'
+        printf '  --purge   Also delete $OSA_HOME (including .env, config.json, sessions).\n'
+        printf '  --yes,-y  Skip interactive confirmation.\n'
+        return 0
+        ;;
+      *)
+        printf "  ${RED}✗${RESET} Unknown option for osa uninstall: %s\n" "$_du_arg" >&2
+        printf "  ${DIM}Usage:${RESET} ${CYAN}osa uninstall [--purge] [--yes]${RESET}\n" >&2
+        return 1
+        ;;
+    esac
+  done
+
+  _du_sysbin="${OSA_SYSTEM_BIN_DIR:-/usr/local/bin}"
+  _du_recorded_root=""
+  if [ -f "$OSA_HOME/project_root" ]; then
+    _du_recorded_root="$(cat "$OSA_HOME/project_root" 2>/dev/null || true)"
+  fi
+
+  if [ "$_du_yes" -eq 0 ]; then
+    if [ ! -t 0 ]; then
+      printf "  ${RED}✗${RESET} Uninstall requires confirmation. Pass ${CYAN}--yes${RESET} (or run interactively) to proceed.\n" >&2
+      return 1
+    fi
+    printf "  ${BOLD}OSA Uninstall${RESET}\n"
+    printf "  Will stop running OSA daemons and remove installed binaries and symlinks under %s.\n" "$OSA_HOME"
+    if [ "$_du_purge" -eq 1 ]; then
+      printf "  ${YELLOW}--purge:${RESET} will also delete %s (including .env, config.json, and sessions).\n" "$OSA_HOME"
+    else
+      printf "  ${DIM}Will preserve .env, config.json, and sessions under %s (pass --purge to delete them).${RESET}\n" "$OSA_HOME"
+    fi
+    printf "  ${BOLD}Proceed with uninstall? [y/N]${RESET} "
+    _du_reply=""
+    read -r _du_reply || true
+    case "$_du_reply" in
+      y|Y|yes|YES) ;;
+      *)
+        printf "  ${DIM}Uninstall cancelled.${RESET}\n"
+        return 0
+        ;;
+    esac
+  fi
+
+  # Stop running OSA daemons recorded under $OSA_HOME without using pkill.
+  _osa_stop_pidfile "$OSA_HOME/run/backend.pid"
+  for _du_pf in "$OSA_HOME"/workspaces/*/run/backend.pid; do
+    [ -f "$_du_pf" ] || continue
+    _osa_stop_pidfile "$_du_pf"
+  done
+
+  # Remove user launcher symlinks pointing to OSA.
+  for _du_link in \
+    "${HOME}/.local/bin/osa" \
+    "${HOME}/.local/bin/osagent" \
+    "${HOME}/bin/osa" \
+    "${HOME}/bin/osagent"; do
+    if _osa_link_points_to_osa "$_du_link" "$OSA_HOME" "$_du_recorded_root"; then
+      rm -f "$_du_link"
+      printf "  ${GREEN}✓${RESET} Removed %s\n" "$_du_link"
+    fi
+  done
+
+  # Remove system launcher symlinks only if pointing to this OSA install.
+  for _du_link in "${_du_sysbin}/osa" "${_du_sysbin}/osagent"; do
+    if _osa_link_points_to_osa "$_du_link" "$OSA_HOME" "$_du_recorded_root"; then
+      if rm -f "$_du_link" 2>/dev/null; then
+        printf "  ${GREEN}✓${RESET} Removed %s\n" "$_du_link"
+      else
+        printf "  ${YELLOW}!${RESET} Could not remove %s (try: sudo rm -f '%s')\n" "$_du_link" "$_du_link" >&2
+      fi
+    fi
+  done
+
+  for _du_bin in \
+    "$OSA_HOME/bin/osa" \
+    "$OSA_HOME/bin/osa.bak" \
+    "$OSA_HOME/bin/osa.new" \
+    "$OSA_HOME/bin/osagent-tui"; do
+    if [ -e "$_du_bin" ] || [ -L "$_du_bin" ]; then
+      rm -f "$_du_bin"
+      printf "  ${GREEN}✓${RESET} Removed %s\n" "$_du_bin"
+    fi
+  done
+  rmdir "$OSA_HOME/bin" 2>/dev/null || true
+
+  for _du_item in \
+    "$OSA_HOME/current" \
+    "$OSA_HOME/previous" \
+    "$OSA_HOME/versions" \
+    "$OSA_HOME/release" \
+    "$OSA_HOME/release_root" \
+    "$OSA_HOME/version" \
+    "$OSA_HOME/install_mode" \
+    "$OSA_HOME/project_root" \
+    "$OSA_HOME/.update.lock.d" \
+    "$OSA_HOME/run"; do
+    if [ -e "$_du_item" ] || [ -L "$_du_item" ]; then
+      rm -rf "$_du_item"
+      printf "  ${GREEN}✓${RESET} Removed %s\n" "$_du_item"
+    fi
+  done
+
+  for _du_cand in "$OSA_HOME/agent" "${HOME}/.local/share/osa" "$_du_recorded_root"; do
+    [ -n "$_du_cand" ] && [ -e "$_du_cand" ] || continue
+    if _osa_is_managed_clone "$_du_cand" "$OSA_HOME"; then
+      rm -rf "$_du_cand"
+      printf "  ${GREEN}✓${RESET} Removed managed checkout %s\n" "$_du_cand"
+    fi
+  done
+
+  if [ -n "$_du_recorded_root" ] && [ -d "$_du_recorded_root" ] && ! _osa_is_managed_clone "$_du_recorded_root" "$OSA_HOME"; then
+    printf "  ${DIM}Preserved developer checkout at: %s${RESET}\n" "$_du_recorded_root"
+  fi
+
+  if [ "$_du_purge" -eq 1 ]; then
+    _du_home_real="$(_osa_canonical_path "$OSA_HOME" 2>/dev/null || printf '%s' "$OSA_HOME")"
+    _du_user_real="$(_osa_canonical_path "$HOME" 2>/dev/null || printf '%s' "$HOME")"
+    if [ -n "$_du_home_real" ] && [ "$_du_home_real" != "/" ] && [ "$_du_home_real" != "$_du_user_real" ]; then
+      rm -rf "$OSA_HOME"
+      printf "  ${GREEN}✓${RESET} Purged %s\n" "$OSA_HOME"
+    else
+      printf "  ${RED}✗${RESET} Refusing to purge unsafe path: %s\n" "$OSA_HOME" >&2
+      return 1
+    fi
+  elif [ -d "$OSA_HOME" ]; then
+    printf "  ${DIM}Preserved user data under %s (.env, config.json, sessions). Pass --purge to delete everything.${RESET}\n" "$OSA_HOME"
+  fi
+
+  printf "  ${GREEN}✓${RESET} ${BOLD}OSA uninstalled.${RESET}\n"
+  return 0
+}
+
+do_repair() {
+  _osa_stop_pidfile "$OSA_HOME/run/backend.pid"
+  for _dr_pf in "$OSA_HOME"/workspaces/*/run/backend.pid; do
+    [ -f "$_dr_pf" ] || continue
+    _osa_stop_pidfile "$_dr_pf"
+  done
+  if [ ! -x "$RELEASE_BIN" ] || { [ "$INSTALL_MODE" = "full" ] && [ ! -x "$TUI_BIN" ]; }; then
+    printf "  ${YELLOW}!${RESET} Prebuilt install is missing binaries; run ${CYAN}osa update${RESET} or reinstall:\n" >&2
+    printf "    ${CYAN}curl -fsSL https://raw.githubusercontent.com/%s/main/scripts/install.sh | sh${RESET}\n" "$GITHUB_REPO" >&2
+    return 1
+  fi
+  printf "  ${GREEN}✓${RESET} Prebuilt OSA installation verified and ready.\n"
+  return 0
+}
+
+if [ "${1:-}" = "uninstall" ]; then
+  shift
+  do_uninstall "$@"
+  exit $?
 fi
 
 # Load user config (provider/model/keys) before booting the backend, so
@@ -552,6 +805,8 @@ print_help() {
   printf "    ${CYAN}osa resume${RESET} ${DIM}[id]${RESET}      Resume a specific session ${DIM}(or pick one)${RESET}\n"
   printf "    ${CYAN}osa stop${RESET}             Stop the background backend daemon\n"
   printf "    ${CYAN}osa setup${RESET}            Configure provider / API keys\n"
+  printf "    ${CYAN}osa repair${RESET}           Stop stale daemons and verify installation\n"
+  printf "    ${CYAN}osa uninstall${RESET} ${DIM}[--purge] [--yes]${RESET} Stop daemons and remove installed OSA files\n"
   printf "    ${CYAN}osa update${RESET}           Update in place, show what's new, then launch\n"
   printf "    ${CYAN}osa doctor${RESET}           Run backend health checks\n"
   printf "    ${CYAN}osa serve${RESET}            Run the backend in the foreground ${DIM}(headless API)${RESET}\n"
@@ -1309,7 +1564,7 @@ for a in "$@"; do
     --help|-h) OSA_VERB="help"; break ;;
     --version|-V|-v) OSA_VERB="version"; break ;;
     -*) ;;
-    overdrive|continue|resume|help|version|setup|serve|doctor|stop|update|run)
+    overdrive|continue|resume|help|version|setup|serve|doctor|stop|update|run|repair|uninstall)
       OSA_VERB="$a"; break ;;
     # Any other bare token is not ours — leave argv untouched and let the TUI's
     # parser reject it loudly rather than silently swallowing a typo here.
@@ -1325,15 +1580,18 @@ done
 # typed survives in place. `update` is stripped with no translation because it
 # runs here and then falls through to launch.
 case "$OSA_VERB" in
-  overdrive|continue|resume|update|run)
+  overdrive|continue|resume|update|run|repair|uninstall)
     _n=$#; _i=0; _skip=0; _hit=0; _next=0; _rid=""
     while [ "$_i" -lt "$_n" ]; do
       a="$1"; shift; _i=$((_i + 1))
       if [ "$_skip" -eq 1 ]; then _skip=0; set -- "$@" "$a"; continue; fi
-      # Everything after `run` belongs to `osa run` (its own parser): copied
-      # through untouched, so `osa run --resume <id>` is never turned into the
-      # TUI's --resume.
-      if [ "$_hit" -eq 1 ] && [ "$OSA_VERB" = "run" ]; then set -- "$@" "$a"; continue; fi
+      # Everything after `run`, `repair`, or `uninstall` belongs to that
+      # command's own parser: copy through untouched.
+      if [ "$_hit" -eq 1 ]; then
+        case "$OSA_VERB" in
+          run|repair|uninstall) set -- "$@" "$a"; continue ;;
+        esac
+      fi
       case "$a" in
         --profile|--permission-mode|--model|-m|--provider)
           _skip=1; set -- "$@" "$a"; continue ;;
@@ -1401,6 +1659,8 @@ case "$OSA_VERB" in
   # install alike. The release wrapper gives the event stream its own stdout.
   run)                  exec "$RELEASE_BIN" run "$@" ;;
   doctor)               exec "$RELEASE_BIN" doctor ;;
+  repair)               do_repair "$@"; exit $? ;;
+  uninstall)            do_uninstall "$@"; exit $? ;;
   stop)                 stop_daemon; exit 0 ;;
   update)
     # The `update` token was already stripped from argv by the verb translation
