@@ -49,7 +49,7 @@ defmodule OptimalSystemAgent.Agent.Loop.DeltaCoalescer do
     interval = Keyword.get(opts, :interval_ms, interval_ms())
 
     if interval > 0 do
-      spawn(fn ->
+      spawn_link(fn ->
         loop(%{
           session_id: session_id,
           message_id: message_id,

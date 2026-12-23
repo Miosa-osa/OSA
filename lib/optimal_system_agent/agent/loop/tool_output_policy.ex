@@ -43,8 +43,12 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolOutputPolicy do
         if Map.has_key?(@profiles, p), do: p, else: nil
 
       p when is_binary(p) ->
-        atom = p |> String.trim() |> String.downcase() |> String.to_atom()
-        if Map.has_key?(@profiles, atom), do: atom, else: nil
+        case p |> String.trim() |> String.downcase() do
+          "compact" -> :compact
+          "balanced" -> :balanced
+          "generous" -> :generous
+          _ -> nil
+        end
 
       _ ->
         nil
@@ -53,8 +57,14 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolOutputPolicy do
 
   @doc "The byte cap for a profile (defaults to `:compact`)."
   @spec cap_for(atom() | String.t() | nil) :: pos_integer()
-  def cap_for(profile) when is_binary(profile),
-    do: cap_for(profile |> String.trim() |> String.downcase() |> String.to_atom())
+  def cap_for(profile) when is_binary(profile) do
+    case profile |> String.trim() |> String.downcase() do
+      "compact" -> @profiles[:compact]
+      "balanced" -> @profiles[:balanced]
+      "generous" -> @profiles[:generous]
+      _ -> @profiles[@default_profile]
+    end
+  end
 
   def cap_for(profile) when is_atom(profile),
     do: Map.get(@profiles, profile, @profiles[@default_profile])

@@ -190,8 +190,14 @@ defmodule OptimalSystemAgent.Agent.PromptCatalog do
     now = System.monotonic_time(:millisecond)
 
     case fetched_at() do
-      at when is_integer(at) -> now - at > ttl_ms()
-      _ -> true
+      at when is_integer(at) ->
+        age = now - at
+        # A disk-cached timestamp from a previous VM has a different monotonic
+        # base; a negative age means it cannot be trusted as fresh.
+        age < 0 or age > ttl_ms()
+
+      _ ->
+        true
     end
   end
 
