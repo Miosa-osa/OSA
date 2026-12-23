@@ -4,8 +4,12 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Adapters.Windows do
 
   Screenshots use System.Drawing; the pointer uses user32 `SetCursorPos` +
   `mouse_event`; the keyboard uses `System.Windows.Forms.SendKeys`; the
-  clipboard uses `Set-Clipboard`/`Get-Clipboard`. Requires `powershell` (or
-  `pwsh`) on PATH — standard on Windows 10/11.
+  clipboard uses `Set-Clipboard`/`Get-Clipboard`. The accessibility tree and
+  semantic actions use UI Automation (`UIAutomationClient`): `get_tree/0`
+  walks the focused top-level window, and `perform_element/3` invokes
+  Invoke/Toggle/SelectionItem patterns or sets a value via ValuePattern at the
+  element's bounding-box center. Requires `powershell` (or `pwsh`) on PATH —
+  standard on Windows 10/11.
   """
 
   @behaviour OptimalSystemAgent.Tools.Builtins.ComputerUse.Adapter
@@ -13,6 +17,12 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Adapters.Windows do
   require Logger
 
   alias OptimalSystemAgent.Tools.Builtins.ComputerUse.AppAllowlist
+
+  @supported_actions ~w(
+    screenshot click double_click type key scroll move_mouse drag get_tree snapshot
+    right_click middle_click wait clipboard_get clipboard_set clipboard_clear launch
+    list_windows set_value
+  )
 
   # A single desktop action must not hang the adapter forever.
   @ps_timeout_ms 30_000
@@ -158,8 +168,381 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Adapters.Windows do
   end
 
   @impl true
-  def get_tree,
-    do: {:error, "Windows accessibility tree (UIAutomation) not implemented; use screenshot"}
+  def get_tree do
+    case run_powershell(tree_script(), merge_stderr: false, timeout_ms: 20_000) do
+      {:ok, out} ->
+        parse_uia_json(out)
+
+      {:error, :no_powershell} ->
+        {:error, "Windows accessibility tree requires PowerShell"}
+
+      {:error, {:exit, code, out}} ->
+        {:error, "UIA tree failed (exit #{code}): #{String.slice(String.trim(out), 0, 200)}"}
+
+      {:error, {:timeout, _out}} ->
+        {:error, "UIA tree walk timed out"}
+
+      {:error, reason} ->
+        {:error, "UIA tree failed: #{inspect(reason)}"}
+    end
+  end
+
+  @doc "Capability list advertised by the capability-aware prompt helper."
+  def supported_actions, do: @supported_actions
+
+  @doc "UIA snapshot (same tree as get_tree; params ignored for now)."
+  def snapshot(_params \\ %{}), do: get_tree()
+
+  @doc """
+  Perform a semantic UIA action on an element map from `get_tree/0`.
+
+  Supports `:press` (Invoke / Toggle / SelectionItem pattern) and
+  `:set_value` (ValuePattern) at the element's bounding-box center.
+  """
+  def perform_element(element, :press, _value) do
+    with {:ok, cx, cy} <- element_center(element) do
+      ps(press_script(cx, cy), "Press element")
+    end
+  end
+
+  def perform_element(element, :set_value, value) when is_binary(value) do
+    with {:ok, cx, cy} <- element_center(element) do
+      ps(set_value_script(cx, cy, value), "Set value")
+    end
+  end
+
+  def perform_element(_element, _action, _value),
+    do: {:error, "Unsupported UIA element action"}
+
+  @doc "Set an element value by element map or by coordinates."
+  def set_value(%{"element" => element, "text" => text}) when is_binary(text),
+    do: perform_element(element, :set_value, text)
+
+  def set_value(%{"x" => x, "y" => y, "text" => text})
+      when is_number(x) and is_number(y) and is_binary(text),
+      do: ps(set_value_script(round(x), round(y), text), "Set value")
+
+  def set_value(_), do: {:error, "set_value on Windows requires element or x,y plus text"}
+
+  @doc "List top-level windows via UIA."
+  def list_windows do
+    case run_powershell(windows_script(), merge_stderr: false, timeout_ms: 15_000) do
+      {:ok, out} ->
+        parse_windows_json(out)
+
+      {:error, :no_powershell} ->
+        {:error, "list_windows requires PowerShell"}
+
+      {:error, {:exit, code, out}} ->
+        {:error, "list_windows failed (exit #{code}): #{String.slice(String.trim(out), 0, 200)}"}
+
+      {:error, {:timeout, _out}} ->
+        {:error, "list_windows timed out"}
+
+      {:error, reason} ->
+        {:error, "list_windows failed: #{inspect(reason)}"}
+    end
+  end
+
+  # ── Pure UIA parsers / script builders (tested without Windows) ───────
+
+  @doc false
+  def tree_script(max_depth \\ 10, max_elements \\ 200) do
+    """
+    Add-Type -AssemblyName UIAutomationClient
+    Add-Type -AssemblyName UIAutomationTypes
+    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+    $root = [System.Windows.Automation.AutomationElement]::FocusedElement
+    if ($root -eq $null) { $root = [System.Windows.Automation.AutomationElement]::RootElement }
+    $top = $root
+    for ($i = 0; $i -lt 20; $i++) {
+      if ($top -eq $null) { break }
+      if ($top.Current.ControlType.ProgrammaticName -eq 'ControlType.Window') { break }
+      $parent = $walker.GetParent($top)
+      if ($parent -eq $null -or $parent.Current.ControlType.ProgrammaticName -eq 'ControlType.Desktop') { break }
+      $top = $parent
+    }
+    if ($top -eq $null) { $top = [System.Windows.Automation.AutomationElement]::RootElement }
+    $script:out = New-Object System.Collections.ArrayList
+    $script:maxElements = #{max_elements}
+    $script:maxDepth = #{max_depth}
+    function Get-UiaActions($el) {
+      $actions = @()
+      try {
+        foreach ($p in $el.GetSupportedPatterns()) {
+          $n = $p.ProgrammaticName
+          if ($n -match 'Invoke') { $actions += 'AXPress' }
+          if ($n -match 'Value') { $actions += 'AXValue' }
+          if ($n -match 'Toggle') { $actions += 'AXPress' }
+          if ($n -match 'SelectionItem') { $actions += 'AXPress' }
+        }
+      } catch {}
+      return @($actions | Select-Object -Unique)
+    }
+    function Walk-Uia($el, $depth, $path) {
+      if ($depth -gt $script:maxDepth -or $script:out.Count -ge $script:maxElements) { return }
+      try {
+        $c = $el.Current
+        $rect = $c.BoundingRectangle
+        $value = ''
+        if (-not $c.IsPassword) {
+          $vp = $null
+          if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+            $value = [string]$vp.Current.Value
+          }
+        }
+        $rid = @()
+        try { $rid = @($c.GetRuntimeId()) } catch {}
+        $obj = [ordered]@{
+          role = [string]$c.ControlType.ProgrammaticName
+          name = [string]$c.Name
+          value = $value
+          x = [int]$rect.X
+          y = [int]$rect.Y
+          width = [int]$rect.Width
+          height = [int]$rect.Height
+          pid = [int]$c.ProcessId
+          path = @($path)
+          identifier = [string]$c.AutomationId
+          actions = @(Get-UiaActions $el)
+          enabled = [bool]$c.IsEnabled
+          focused = [bool]$c.HasKeyboardFocus
+          selected = [bool]$c.IsSelectionItemPatternAvailable
+          password = [bool]$c.IsPassword
+          runtime_id = @($rid)
+        }
+        [void]$script:out.Add($obj)
+      } catch {}
+      $child = $null
+      try { $child = $walker.GetFirstChild($el) } catch {}
+      $idx = 0
+      while ($child -ne $null -and $script:out.Count -lt $script:maxElements) {
+        Walk-Uia $child ($depth + 1) ($path + @($idx))
+        try { $child = $walker.GetNextSibling($child) } catch { $child = $null }
+        $idx++
+      }
+    }
+    Walk-Uia $top 0 @()
+    if ($script:out.Count -eq 0) { '[]' } else { $script:out | ConvertTo-Json -Depth 6 -Compress }
+    """
+  end
+
+  @doc false
+  def press_script(cx, cy) do
+    """
+    Add-Type -AssemblyName UIAutomationClient
+    Add-Type -AssemblyName UIAutomationTypes
+    $el = [System.Windows.Automation.AutomationElement]::FromPoint((New-Object System.Windows.Point(#{cx}, #{cy})))
+    $p = $null
+    for ($i = 0; $i -lt 4 -and $el -ne $null; $i++) {
+      if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke(); exit 0 }
+      if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { $p.Toggle(); exit 0 }
+      if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) { $p.Select(); exit 0 }
+      $el = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($el)
+    }
+    exit 2
+    """
+  end
+
+  @doc false
+  def set_value_script(cx, cy, text) do
+    escaped = String.replace(to_string(text), "'", "''")
+
+    """
+    Add-Type -AssemblyName UIAutomationClient
+    Add-Type -AssemblyName UIAutomationTypes
+    $el = [System.Windows.Automation.AutomationElement]::FromPoint((New-Object System.Windows.Point(#{cx}, #{cy})))
+    $p = $null
+    for ($i = 0; $i -lt 4 -and $el -ne $null; $i++) {
+      if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) {
+        $p.SetValue('#{escaped}')
+        exit 0
+      }
+      $el = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($el)
+    }
+    exit 2
+    """
+  end
+
+  @doc false
+  def windows_script do
+    """
+    Add-Type -AssemblyName UIAutomationClient
+    Add-Type -AssemblyName UIAutomationTypes
+    $root = [System.Windows.Automation.AutomationElement]::RootElement
+    $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
+    $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $cond)
+    $out = @()
+    foreach ($w in $wins) {
+      try {
+        $c = $w.Current
+        $r = $c.BoundingRectangle
+        $out += [ordered]@{
+          id = [string]$c.NativeWindowHandle
+          title = [string]$c.Name
+          app = [string]$c.ProcessId
+          x = [int]$r.X
+          y = [int]$r.Y
+          width = [int]$r.Width
+          height = [int]$r.Height
+        }
+      } catch {}
+    }
+    if ($out.Count -eq 0) { '[]' } else { $out | ConvertTo-Json -Depth 4 -Compress }
+    """
+  end
+
+  @doc "Parse UIA JSON (array or single object) into Accessibility-compatible maps."
+  def parse_uia_json(json) when is_binary(json) do
+    case Jason.decode(String.trim(json)) do
+      {:ok, list} when is_list(list) -> {:ok, Enum.map(list, &normalize_uia/1)}
+      {:ok, map} when is_map(map) -> {:ok, [normalize_uia(map)]}
+      {:ok, nil} -> {:ok, []}
+      {:error, _} -> {:error, "UIA JSON parse error: #{String.slice(json, 0, 200)}"}
+      _ -> {:error, "UIA JSON parse error: #{String.slice(json, 0, 200)}"}
+    end
+  end
+
+  def parse_uia_json(_), do: {:error, "UIA JSON parse error: output is not a string"}
+
+  @doc "Parse the list_windows JSON into window maps."
+  def parse_windows_json(json) when is_binary(json) do
+    case Jason.decode(String.trim(json)) do
+      {:ok, list} when is_list(list) ->
+        {:ok, Enum.map(list, &normalize_window/1)}
+
+      {:ok, map} when is_map(map) ->
+        {:ok, [normalize_window(map)]}
+
+      {:ok, nil} ->
+        {:ok, []}
+
+      _ ->
+        {:error, "Windows JSON parse error: #{String.slice(json, 0, 200)}"}
+    end
+  end
+
+  def parse_windows_json(_), do: {:error, "Windows JSON parse error: output is not a string"}
+
+  @doc "Normalize a UIA ControlType programmatic name to an OSA accessibility role."
+  def normalize_uia_role(role) when is_binary(role) do
+    raw =
+      role
+      |> String.trim()
+      |> String.replace(~r/^ControlType\./i, "")
+      |> String.downcase()
+
+    case raw do
+      "button" -> "button"
+      "edit" -> "textfield"
+      "text" -> "statictext"
+      "checkbox" -> "checkbox"
+      "radiobutton" -> "radio"
+      "combobox" -> "combobox"
+      "menuitem" -> "menuitem"
+      "tabitem" -> "tab"
+      "listitem" -> "listitem"
+      "hyperlink" -> "link"
+      "window" -> "window"
+      "pane" -> "pane"
+      "document" -> "document"
+      "slider" -> "slider"
+      "spinner" -> "incrementor"
+      "treeitem" -> "treeitem"
+      "togglebutton" -> "toggle"
+      "splitbutton" -> "button"
+      "menubar" -> "menubar"
+      "toolbar" -> "toolbar"
+      "dataitem" -> "dataitem"
+      "header" -> "header"
+      "image" -> "image"
+      "list" -> "list"
+      "group" -> "group"
+      "calendar" -> "calendar"
+      "custom" -> "custom"
+      other -> other
+    end
+  end
+
+  def normalize_uia_role(_), do: "unknown"
+
+  defp normalize_uia(raw) when is_map(raw) do
+    password = raw["password"] == true
+
+    %{
+      role: normalize_uia_role(raw["role"] || raw["control_type"] || raw["ControlType"]),
+      name: to_string(raw["name"] || ""),
+      value: if(password, do: "", else: to_string(raw["value"] || "")),
+      x: to_int(raw["x"]),
+      y: to_int(raw["y"]),
+      width: to_int(raw["width"]),
+      height: to_int(raw["height"]),
+      pid: to_int_or_nil(raw["pid"]),
+      path: List.wrap(raw["path"]),
+      identifier: to_string(raw["identifier"] || raw["automation_id"] || ""),
+      actions: normalize_actions(raw["actions"]),
+      enabled: raw["enabled"],
+      focused: raw["focused"],
+      selected: raw["selected"],
+      runtime_id: List.wrap(raw["runtime_id"])
+    }
+  end
+
+  defp normalize_window(raw) when is_map(raw) do
+    %{
+      "id" => to_string(raw["id"] || raw["hwnd"] || ""),
+      "title" => to_string(raw["title"] || raw["name"] || ""),
+      "app" => to_string(raw["app"] || raw["pid"] || ""),
+      "x" => to_int(raw["x"]),
+      "y" => to_int(raw["y"]),
+      "width" => to_int(raw["width"]),
+      "height" => to_int(raw["height"])
+    }
+  end
+
+  defp normalize_actions(actions) do
+    actions
+    |> List.wrap()
+    |> Enum.filter(&is_binary/1)
+    |> Enum.flat_map(fn
+      a when a in ["AXPress", "AXValue"] -> [a]
+      a when a in ["InvokePattern", "TogglePattern", "SelectionItemPattern"] -> ["AXPress"]
+      "ValuePattern" -> ["AXValue"]
+      _ -> []
+    end)
+    |> Enum.uniq()
+  end
+
+  defp to_int(v) when is_integer(v), do: v
+  defp to_int(v) when is_float(v), do: round(v)
+  defp to_int(v) when is_binary(v), do: parse_int(v)
+  defp to_int(_), do: 0
+
+  defp to_int_or_nil(nil), do: nil
+  defp to_int_or_nil(v) when is_integer(v), do: v
+  defp to_int_or_nil(v) when is_float(v), do: round(v)
+  defp to_int_or_nil(v) when is_binary(v), do: parse_int(v)
+  defp to_int_or_nil(_), do: nil
+
+  defp parse_int(v) do
+    case Integer.parse(String.trim(v)) do
+      {n, _} -> n
+      :error -> 0
+    end
+  end
+
+  defp element_center(element) when is_map(element) do
+    x = Map.get(element, :x) || Map.get(element, "x") || 0
+    y = Map.get(element, :y) || Map.get(element, "y") || 0
+    w = Map.get(element, :width) || Map.get(element, "width") || 0
+    h = Map.get(element, :height) || Map.get(element, "height") || 0
+
+    if is_number(w) and is_number(h) and w > 0 and h > 0 do
+      {:ok, round(x + w / 2), round(y + h / 2)}
+    else
+      {:error, "Element has no bounding box"}
+    end
+  end
 
   # ── Extended callbacks ───────────────────────────────────────────────
 
