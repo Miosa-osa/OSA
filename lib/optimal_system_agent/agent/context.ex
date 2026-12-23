@@ -101,6 +101,10 @@ defmodule OptimalSystemAgent.Agent.Context do
   def build(state, _signal), do: build(state)
 
   def build(state) do
+    # Model-owned catalog refresh is opt-in and throttled; a no-op unless
+    # `prompt_catalog_enabled` is true.
+    OptimalSystemAgent.Agent.PromptCatalog.maybe_refresh_async()
+
     conversation = state.messages || []
     conversation_tokens = estimate_tokens_messages(conversation)
 
@@ -179,11 +183,19 @@ defmodule OptimalSystemAgent.Agent.Context do
     {static_base, static_tokens} =
       case Map.get(state, :system_prompt_override) do
         override when override in [nil, ""] ->
-          base = Soul.static_base(variant)
+          soul_base = Soul.static_base(variant)
+          base = OptimalSystemAgent.Agent.PromptCatalog.prompt(:static_base, soul_base)
 
           case OptimalSystemAgent.Agent.PromptOverrides.apply(base, model) do
-            {^base, :none} -> {base, Soul.static_token_count(variant)}
-            {patched, _applied} -> {patched, estimate_tokens(patched)}
+            {^base, :none} ->
+              if base == soul_base do
+                {base, Soul.static_token_count(variant)}
+              else
+                {base, estimate_tokens(base)}
+              end
+
+            {patched, _applied} ->
+              {patched, estimate_tokens(patched)}
           end
 
         override ->

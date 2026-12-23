@@ -48,6 +48,14 @@ defmodule OptimalSystemAgent.Providers.Resilience do
   @backoff_cap_ms 32_000
   @retry_after_cap_ms 60_000
 
+  # Interactive/fast turns (SP-7): a wedged provider should fail over in
+  # seconds, not burn the full 11-attempt / ~3-minute budget while the user
+  # waits. `:retry_profile => :interactive` (set by the loop for `:fast`
+  # effort turns, i.e. interactive + tool-loop continuations) caps the
+  # same-provider retry budget at 3 total attempts (2 retries). Long-running
+  # agents keep the default budget untouched.
+  @interactive_max_attempts 3
+
   # After this many consecutive overloaded (529) failures, stop retrying the
   # same provider so the caller can fall back to another model/provider
   # (CC MAX_529_RETRIES).
@@ -123,6 +131,56 @@ defmodule OptimalSystemAgent.Providers.Resilience do
       end
 
     retries + 1
+  end
+
+  @doc """
+  True when the request opts select the interactive/fast retry profile.
+
+  Accepted signals (any one): `retry_profile: :interactive`, `interactive?: true`,
+  or `effort: :fast` / `"fast"`. Everything else is the long-running default.
+  """
+  @spec interactive?(keyword()) :: boolean()
+  def interactive?(opts) when is_list(opts) do
+    Keyword.get(opts, :retry_profile) == :interactive or
+      Keyword.get(opts, :interactive?, false) == true or
+      Keyword.get(opts, :effort) in [:fast, "fast"]
+  end
+
+  def interactive?(_), do: false
+
+  @doc """
+  Total attempts for one `with_retry/2` call under `opts`.
+
+  An explicit `:max_attempts` always wins. Otherwise interactive/fast turns get
+  `:interactive_max_attempts` (default #{@interactive_max_attempts}, overridable
+  via config), capped at `max_attempts/0`; all other turns keep the default.
+  """
+  @spec max_attempts_for(keyword()) :: pos_integer()
+  def max_attempts_for(opts) when is_list(opts) do
+    case Keyword.fetch(opts, :max_attempts) do
+      {:ok, n} when is_integer(n) and n > 0 ->
+        n
+
+      _ ->
+        if interactive?(opts) do
+          min(interactive_max_attempts(), max_attempts())
+        else
+          max_attempts()
+        end
+    end
+  end
+
+  def max_attempts_for(_), do: max_attempts()
+
+  defp interactive_max_attempts do
+    case Application.get_env(
+           :optimal_system_agent,
+           :interactive_max_attempts,
+           @interactive_max_attempts
+         ) do
+      n when is_integer(n) and n > 0 -> n
+      _ -> @interactive_max_attempts
+    end
   end
 
   @doc "True when the reason is an overloaded/529 capacity error."
@@ -265,7 +323,7 @@ defmodule OptimalSystemAgent.Providers.Resilience do
   """
   @spec with_retry((-> term()) | (map() -> term()), keyword()) :: term()
   def with_retry(fun, opts \\ []) when is_function(fun, 0) or is_function(fun, 1) do
-    max_attempts = Keyword.get_lazy(opts, :max_attempts, &max_attempts/0)
+    max_attempts = max_attempts_for(opts)
     # Fresh request → fresh one-way door. Never inherit a previous request's flag.
     reset_output_observed()
     ctx = %{attempt: 1, force_http1: false, strip_images: false}

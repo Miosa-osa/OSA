@@ -13,7 +13,8 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolResultStorage do
   ## Thresholds (config-gated)
 
   A result is offloaded when it exceeds EITHER limit:
-    * `:max_tool_output_bytes` (default 51_200 / 50KB) — byte-size cap.
+    * `:max_tool_output_bytes` (default 16_384 / 16KB; see `ToolOutputPolicy`
+      for the `:compact`/`:balanced`/`:generous` profiles) — byte-size cap.
     * `:max_tool_output_lines` (default 2_000) — line-count cap, so a huge
       number of short lines (e.g. `grep -r` across a big tree) triggers the
       same protection a single huge blob does, even under the byte cap.
@@ -32,8 +33,6 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolResultStorage do
   # Runtime-resolved so a prebuilt release uses the END USER's home, not the CI
   # runner's baked-in path. Resolved on every call via ConfigFile.config_dir/0.
   defp results_dir, do: Path.join(ConfigFile.config_dir(), "tool-results")
-  # 50KB — mirrors opencode's MAX_BYTES.
-  @default_byte_threshold 51_200
   # 2000 lines — mirrors opencode's MAX_LINES.
   @default_line_threshold 2_000
   @default_preview_head_lines 40
@@ -76,12 +75,7 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolResultStorage do
     if OptimalSystemAgent.Settings.get("verbose", false) == true do
       result_str
     else
-      byte_threshold =
-        Application.get_env(
-          :optimal_system_agent,
-          :max_tool_output_bytes,
-          @default_byte_threshold
-        )
+      byte_threshold = OptimalSystemAgent.Agent.Loop.ToolOutputPolicy.byte_cap()
 
       line_threshold =
         Application.get_env(
@@ -406,7 +400,8 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolResultStorage do
     base =
       "Handle: #{handle}\n" <>
         "[Full output written to #{path} (#{line_count} lines, #{size_kb}KB) — " <>
-        "read it with file_read (with offset/limit) or grep_search it if needed."
+        "page through it with expand_output (handle + offset/limit or grep), read it " <>
+        "with file_read (with offset/limit), or grep_search it if needed."
 
     if delegate_available?() do
       base <>
@@ -506,7 +501,18 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolResultStorage do
 
       _ ->
         last = offset + length(slice) - 1
-        "Lines #{offset}-#{last} of #{total}:\n#{Enum.join(slice, "\n")}"
+
+        footer =
+          if last < total do
+            "\n\n[Showing lines #{offset}-#{last} of #{total}. " <>
+              "Next page: expand_output with offset=#{last + 1}" <>
+              if(is_integer(limit) and limit > 0, do: " and limit=#{limit}", else: "") <>
+              " (#{total - last} lines remaining).]"
+          else
+            "\n\n[End of stored output — #{total} #{if total == 1, do: "line", else: "lines"} total.]"
+          end
+
+        "Lines #{offset}-#{last} of #{total}:\n#{Enum.join(slice, "\n")}#{footer}"
     end
   end
 

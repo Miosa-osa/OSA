@@ -36,6 +36,7 @@ defmodule OptimalSystemAgent.Providers.Anthropic do
   alias OptimalSystemAgent.Providers.AnthropicModels
   alias OptimalSystemAgent.Providers.CacheAttribution
   alias OptimalSystemAgent.Providers.PromptCache
+  alias OptimalSystemAgent.Providers.StreamAccum
   alias OptimalSystemAgent.Providers.ToolCallDedup
 
   @impl true
@@ -87,6 +88,7 @@ defmodule OptimalSystemAgent.Providers.Anthropic do
       }
       |> maybe_add_system(system_text)
       |> maybe_add_tools(opts)
+      |> mark_history_cache_boundary()
       |> maybe_add_thinking(thinking)
       |> maybe_add_output_config(model, opts)
       |> apply_service_tier(opts)
@@ -256,6 +258,7 @@ defmodule OptimalSystemAgent.Providers.Anthropic do
       }
       |> maybe_add_system(system_text)
       |> maybe_add_tools(opts)
+      |> mark_history_cache_boundary()
       |> maybe_add_thinking(thinking)
       |> maybe_add_output_config(model, opts)
       |> apply_service_tier(opts)
@@ -271,8 +274,10 @@ defmodule OptimalSystemAgent.Providers.Anthropic do
     cache_scope = CacheAttribution.scope(opts)
 
     headers = build_headers(auth, thinking, model)
-    # Extended thinking can take 300+ s before producing the first token
-    timeout = if thinking, do: 600_000, else: 120_000
+    # Extended thinking can take 300+ s before producing the first token.
+    # Interactive/fast turns pass a tighter `:receive_timeout` (60 s) from
+    # LLMClient; an explicit option always wins.
+    timeout = Keyword.get(opts, :receive_timeout) || if(thinking, do: 600_000, else: 120_000)
 
     try do
       case Req.post(
@@ -281,7 +286,7 @@ defmodule OptimalSystemAgent.Providers.Anthropic do
            ) do
         {:ok, %{status: 200} = resp} ->
           collect_stream(resp, callback, %{
-            content: "",
+            content_chunks: [],
             tool_calls: [],
             current_tool: nil,
             buffer: "",
@@ -357,7 +362,7 @@ defmodule OptimalSystemAgent.Providers.Anthropic do
   """
   def accumulate_stream_events(events) when is_list(events) do
     init_acc = %{
-      content: "",
+      content_chunks: [],
       tool_calls: [],
       current_tool: nil,
       buffer: "",
@@ -385,7 +390,7 @@ defmodule OptimalSystemAgent.Providers.Anthropic do
     acc = finalize_current_thinking(acc)
 
     %{
-      content: acc.content,
+      content: StreamAccum.content(acc),
       stream_incomplete: not Map.get(acc, :saw_message_stop, false),
       tool_calls: Enum.reverse(acc.tool_calls),
       stop_reason: acc.stop_reason,
@@ -438,7 +443,7 @@ defmodule OptimalSystemAgent.Providers.Anthropic do
               acc.stream_error != nil ->
                 Logger.warning("Anthropic mid-stream error: #{acc.stream_error}")
                 stage_failed_request_spend(acc)
-                {:error, {:stream_error, acc.stream_error, acc.content}}
+                {:error, {:stream_error, acc.stream_error, StreamAccum.content(acc)}}
 
               done? ->
                 acc = finalize_current_tool(acc)
@@ -452,7 +457,7 @@ defmodule OptimalSystemAgent.Providers.Anthropic do
                 # clean finish from a connection that closed before Anthropic
                 # said it was done (P2 audit gap A).
                 result = %{
-                  content: acc.content,
+                  content: StreamAccum.content(acc),
                   tool_calls: Enum.reverse(acc.tool_calls),
                   stop_reason: acc.stop_reason,
                   usage: Map.get(acc, :usage, %{}),
@@ -598,7 +603,7 @@ defmodule OptimalSystemAgent.Providers.Anthropic do
     case delta do
       %{"type" => "text_delta", "text" => text} ->
         callback.({:text_delta, text})
-        %{acc | content: acc.content <> text}
+        StreamAccum.append(acc, text)
 
       %{"type" => "thinking_delta", "thinking" => text} ->
         callback.({:thinking_delta, text})
@@ -1664,7 +1669,8 @@ defmodule OptimalSystemAgent.Providers.Anthropic do
     Enum.map(tools, fn tool ->
       %{
         "name" => tool.name,
-        "description" => tool.description,
+        "description" =>
+          OptimalSystemAgent.Agent.PromptCatalog.tool_description(tool.name, tool.description),
         "input_schema" => tool.parameters
       }
     end)
@@ -1821,6 +1827,93 @@ defmodule OptimalSystemAgent.Providers.Anthropic do
         body
     end
   end
+
+  # Opt-in rolling history breakpoint for the native Anthropic route
+  # (`config :optimal_system_agent, anthropic_history_cache_breakpoint: true`).
+  #
+  # Native Anthropic places breakpoints only on system blocks and the last
+  # stable tool definition, so the cached prefix ends where history begins and
+  # in-place pruning of an old tool result stays free (see
+  # `test/optimal_system_agent/providers/history_cache_breakpoint_test.exs`).
+  # Turning this flag on additionally caches the conversation prefix by marking
+  # the last content block of the last message, matching the OpenRouter compat
+  # route's rolling breakpoint — at the cost of that pruning property. Off by
+  # default so the documented invariant holds unless an operator opts in.
+  @doc false
+  def mark_history_cache_boundary(body) when is_map(body) do
+    enabled? =
+      Application.get_env(:optimal_system_agent, :anthropic_history_cache_breakpoint, false) ==
+        true
+
+    messages = Map.get(body, :messages)
+
+    if enabled? and prompt_caching_enabled?() and is_list(messages) and messages != [] and
+         breakpoints_in(body) < @max_cache_breakpoints do
+      Map.put(body, :messages, List.update_at(messages, -1, &mark_last_content_block/1))
+    else
+      body
+    end
+  end
+
+  def mark_history_cache_boundary(body), do: body
+
+  @doc false
+  def breakpoints_in(body) when is_map(body) do
+    tools = Map.get(body, :tools) || []
+
+    system_markers =
+      case Map.get(body, :system) do
+        blocks when is_list(blocks) -> Enum.count(blocks, &Map.has_key?(&1, "cache_control"))
+        _ -> 0
+      end
+
+    message_markers =
+      body
+      |> Map.get(:messages, [])
+      |> List.wrap()
+      |> Enum.count(fn msg ->
+        case Map.get(msg, "content") || Map.get(msg, :content) do
+          blocks when is_list(blocks) ->
+            Enum.any?(blocks, fn
+              b when is_map(b) -> Map.has_key?(b, "cache_control")
+              _ -> false
+            end)
+
+          _ ->
+            false
+        end
+      end)
+
+    Enum.count(tools, &Map.has_key?(&1, "cache_control")) + system_markers + message_markers
+  end
+
+  def breakpoints_in(_), do: 0
+
+  defp mark_last_content_block(msg) when is_map(msg) do
+    case Map.get(msg, "content") || Map.get(msg, :content) do
+      content when is_binary(content) and content != "" ->
+        Map.put(msg, "content", [
+          %{"type" => "text", "text" => content, "cache_control" => %{"type" => "ephemeral"}}
+        ])
+
+      blocks when is_list(blocks) and blocks != [] ->
+        marked =
+          List.update_at(blocks, -1, fn
+            block when is_map(block) ->
+              Map.put(block, "cache_control", %{"type" => "ephemeral"})
+
+            other ->
+              other
+          end)
+
+        Map.put(msg, "content", marked)
+
+      _ ->
+        msg
+    end
+  end
+
+  defp mark_last_content_block(msg), do: msg
 
   defp extract_content(%{"content" => blocks}) when is_list(blocks) do
     blocks

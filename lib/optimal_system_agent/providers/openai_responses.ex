@@ -159,11 +159,11 @@ defmodule OptimalSystemAgent.Providers.OpenAIResponses do
   """
   @spec put_prompt_cache_key(map(), keyword(), String.t()) :: map()
   def put_prompt_cache_key(body, opts, base_url) do
-    key = Keyword.get(opts, :prompt_cache_key) || Keyword.get(opts, :session_id)
-
-    if OptimalSystemAgent.Providers.OpenAICompat.prompt_cache_key_host?(base_url) and
-         is_binary(key) and key != "" do
-      Map.put(body, :prompt_cache_key, key)
+    if OptimalSystemAgent.Providers.OpenAICompat.prompt_cache_key_host?(base_url) do
+      case OptimalSystemAgent.Providers.PromptCacheKey.for_request(opts, :openai_responses) do
+        nil -> body
+        key -> Map.put(body, :prompt_cache_key, key)
+      end
     else
       body
     end

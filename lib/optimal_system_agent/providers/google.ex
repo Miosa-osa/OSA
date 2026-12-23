@@ -577,7 +577,8 @@ defmodule OptimalSystemAgent.Providers.Google do
     Enum.map(tools, fn tool ->
       %{
         "name" => tool.name,
-        "description" => tool.description,
+        "description" =>
+          OptimalSystemAgent.Agent.PromptCatalog.tool_description(tool.name, tool.description),
         "parameters" => tool.parameters
       }
     end)

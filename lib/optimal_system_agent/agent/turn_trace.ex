@@ -165,7 +165,16 @@ defmodule OptimalSystemAgent.Agent.TurnTrace do
       model: string_or_nil(Map.get(attrs, :model)),
       input_tokens: int(Map.get(usage, :input_tokens)),
       output_tokens: int(Map.get(usage, :output_tokens)),
-      cache_read_tokens: int(Map.get(usage, :cache_read_tokens)),
+      cache_read_tokens:
+        int(
+          Map.get(usage, :cache_read_tokens) || Map.get(usage, :cache_read_input_tokens) ||
+            Map.get(usage, "cache_read_input_tokens")
+        ),
+      cache_write_tokens:
+        int(
+          Map.get(usage, :cache_write_tokens) || Map.get(usage, :cache_creation_input_tokens) ||
+            Map.get(usage, "cache_creation_input_tokens")
+        ),
       cost_usd: num(Map.get(attrs, :cost_usd)),
       ok: Map.get(attrs, :ok, true) == true
     })
@@ -378,6 +387,7 @@ defmodule OptimalSystemAgent.Agent.TurnTrace do
         input_tokens: sum(llm, :input_tokens),
         output_tokens: sum(llm, :output_tokens),
         cache_read_tokens: sum(llm, :cache_read_tokens),
+        cache_write_tokens: sum(llm, :cache_write_tokens),
         cost_usd: llm |> Enum.map(& &1.cost_usd) |> Enum.sum() |> Kernel.*(1.0) |> Float.round(6),
         slowest_ms: llm |> Enum.map(& &1.duration_ms) |> Enum.max(fn -> 0 end)
       },
