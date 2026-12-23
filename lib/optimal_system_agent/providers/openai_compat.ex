@@ -1399,7 +1399,8 @@ defmodule OptimalSystemAgent.Providers.OpenAICompat do
         "type" => "function",
         "function" => %{
           "name" => tool.name,
-          "description" => tool.description,
+          "description" =>
+            OptimalSystemAgent.Agent.PromptCatalog.tool_description(tool.name, tool.description),
           "parameters" => tool.parameters
         }
       }

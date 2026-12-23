@@ -1669,7 +1669,8 @@ defmodule OptimalSystemAgent.Providers.Anthropic do
     Enum.map(tools, fn tool ->
       %{
         "name" => tool.name,
-        "description" => tool.description,
+        "description" =>
+          OptimalSystemAgent.Agent.PromptCatalog.tool_description(tool.name, tool.description),
         "input_schema" => tool.parameters
       }
     end)
