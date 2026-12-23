@@ -75,13 +75,12 @@ defmodule OptimalSystemAgent.Agent.Tier do
       specialist: "openai/gpt-oss-120b",
       utility: "openai/gpt-oss-20b"
     },
-    # `llama-v3p3-70b-instruct` resolves on Fireworks but its card says
-    # "Serverless: Not supported" — dedicated-GPU only, so every serverless
-    # call 400s. `qwen3-30b-a3b` is not on the serverless list either.
+    # Each of these served a live serverless turn on 2026-12-22. The three they
+    # replaced (kimi-k2p7-code, deepseek-v4-flash, gpt-oss-20b) all answered 404.
     fireworks: %{
-      elite: "accounts/fireworks/models/kimi-k2p7-code",
-      specialist: "accounts/fireworks/models/deepseek-v4-flash",
-      utility: "accounts/fireworks/models/gpt-oss-20b"
+      elite: "accounts/fireworks/models/kimi-k3p1-pro",
+      specialist: "accounts/fireworks/models/deepseek-v4p1-flash-1214",
+      utility: "accounts/fireworks/models/glm-5p3-flash"
     },
     together: %{
       elite: "meta-llama/Llama-3.3-70B-Instruct-Turbo",

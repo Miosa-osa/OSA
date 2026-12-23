@@ -2421,6 +2421,9 @@ defmodule OptimalSystemAgent.Providers.Registry do
   # What the provider module itself offers, for the ids the catalog snapshot
   # does not carry. Never raises: a module that is not loaded, exports no list,
   # or blows up while producing one is simply no evidence, not a rejection.
+  defp advertised_model?(:fireworks, model),
+    do: OptimalSystemAgent.Providers.FireworksModels.offers?(model)
+
   defp advertised_model?(provider, model) do
     case Map.get(@providers, provider) do
       {:compat, prov} -> model in @compat.available_models(prov)

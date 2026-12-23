@@ -34,12 +34,13 @@ defmodule OptimalSystemAgent.Providers.FireworksModels do
   # is a fallback, and the live catalog is the answer whenever Fireworks answers.
   @published ~w(
     auto
-    accounts/fireworks/models/deepseek-v4p1-flash
+    accounts/fireworks/models/deepseek-v4p1-flash-1214
+    accounts/fireworks/models/kimi-k3p1-pro
     accounts/fireworks/models/kimi-k3
     accounts/fireworks/models/glm-5p3
     accounts/fireworks/models/minimax-m4
     accounts/fireworks/models/qwen3p8-max
-    accounts/fireworks/models/gpt-oss-120b
+    accounts/fireworks/models/glm-5p3-flash
     accounts/fireworks/models/nemotron-3-ultra-nvfp4
   )
 
@@ -63,6 +64,24 @@ defmodule OptimalSystemAgent.Providers.FireworksModels do
       _ -> published()
     end
   end
+
+  @doc """
+  Whether the model gate should accept `id`.
+
+  Once the catalog has been read, it is the answer. Until then the account's
+  offer is unknown, and the cache is empty after every restart, so any id in
+  Fireworks' own namespace is accepted. Refusing it would lock a saved session
+  out of a model it was using; Fireworks still refuses an id that does not exist.
+  """
+  @spec offers?(String.t()) :: boolean()
+  def offers?(id) when is_binary(id) do
+    case cached() do
+      {:ok, [_ | _] = ids} -> id in ids
+      _ -> id in published() or namespaced?(id)
+    end
+  end
+
+  defp namespaced?(id), do: id =~ ~r{\Aaccounts/fireworks/(models|routers)/[\w.-]+\z}
 
   @doc """
   Reads the account's live model list and caches it.
@@ -156,11 +175,13 @@ defmodule OptimalSystemAgent.Providers.FireworksModels do
 
   def model_ids(_), do: nil
 
-  # Fireworks states chat capability explicitly. Absent fields are treated as
-  # capable: a missing key is not evidence that a model cannot chat, and the
-  # alternative is silently hiding models the account can use.
+  # `supports_chat: false` alone is not evidence: Kimi K3.1 Pro, Qwen4 Max and
+  # others carry it and serve chat completions normally. They all support tools;
+  # the one flagged model that refused a chat turn supports neither. Absent
+  # fields are treated as capable, so a usable model is never silently hidden.
   defp chat_capable?(entry) do
-    entry["supports_chat"] != false and entry["kind"] != "EMBEDDING_MODEL"
+    entry["kind"] != "EMBEDDING_MODEL" and
+      not (entry["supports_chat"] == false and entry["supports_tools"] != true)
   end
 
   defp decode_catalog(%{"data" => entries}) when is_list(entries) do

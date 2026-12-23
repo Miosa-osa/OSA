@@ -33,8 +33,8 @@ fireworks` with your key to see the real one.
 ## Letting `auto` reach Claude and GPT
 
 `auto` can only route to a closed model when that provider's credential arrives
-with the request. OSA forwards these headers on Fireworks requests whenever the
-variables are set — nothing else to configure:
+with the request. OSA forwards these headers to Fireworks on `auto` requests
+whenever the variables are set. Requests to a pinned model never carry them:
 
 ```bash
 ANTHROPIC_API_KEY="sk-ant-..."   # sent as x-anthropic-api-key

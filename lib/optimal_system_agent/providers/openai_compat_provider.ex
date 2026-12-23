@@ -397,7 +397,7 @@ defmodule OptimalSystemAgent.Providers.OpenAICompatProvider do
         # that knows the answer, so it says it.
         |> Keyword.put(:provider, provider)
         |> maybe_add_headers(config)
-        |> maybe_add_provider_keys(provider)
+        |> maybe_add_provider_keys(provider, model)
         |> maybe_add_auth_style(config)
         |> maybe_extend_timeout(model)
 
@@ -444,7 +444,7 @@ defmodule OptimalSystemAgent.Providers.OpenAICompatProvider do
         # that knows the answer, so it says it.
         |> Keyword.put(:provider, provider)
         |> maybe_add_headers(config)
-        |> maybe_add_provider_keys(provider)
+        |> maybe_add_provider_keys(provider, model)
         |> maybe_add_auth_style(config)
         |> maybe_extend_timeout(model)
 
@@ -650,21 +650,22 @@ defmodule OptimalSystemAgent.Providers.OpenAICompatProvider do
   # THIS request — an account-level Provider Key is the other route. Passing them
   # through lets one Fireworks key reach Anthropic and OpenAI models too. Each
   # header is optional: with neither set, `auto` stays on Fireworks' own models.
+  # Only `auto` gets them. A pinned model cannot use them, and a credential
+  # should not leave for a third party on a request that has no use for it.
   @provider_key_headers [
     {"x-anthropic-api-key", "ANTHROPIC_API_KEY"},
     {"x-openai-api-key", "OPENAI_API_KEY"}
   ]
 
-  defp maybe_add_provider_keys(opts, :fireworks) do
-    case provider_key_headers() do
+  defp maybe_add_provider_keys(opts, provider, model) do
+    case provider_key_headers(provider, model) do
       [] -> opts
       headers -> Keyword.update(opts, :extra_headers, headers, &(headers ++ &1))
     end
   end
 
-  defp maybe_add_provider_keys(opts, _provider), do: opts
-
-  defp provider_key_headers do
+  @doc false
+  def provider_key_headers(:fireworks, "auto") do
     Enum.flat_map(@provider_key_headers, fn {header, env_var} ->
       case OptimalSystemAgent.Onboarding.live_env(env_var) do
         value when is_binary(value) and value != "" -> [{header, value}]
@@ -672,6 +673,8 @@ defmodule OptimalSystemAgent.Providers.OpenAICompatProvider do
       end
     end)
   end
+
+  def provider_key_headers(_provider, _model), do: []
 
   # Providers that authenticate with something other than a Bearer token say so
   # in their config; everything else keeps the OpenAI default in OpenAICompat.
