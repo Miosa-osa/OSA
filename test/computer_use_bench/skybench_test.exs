@@ -174,7 +174,7 @@ defmodule OptimalSystemAgent.ComputerUseBench.SkyBenchTest do
     test "the stored baseline matches the current run" do
       result = Suite.run_all(live: false)
       assert result.ok
-      assert result.total_cases == 107
+      assert result.total_cases == 131
 
       assert {:ok, baseline} = Suite.load_baseline()
       assert baseline["schema"] == "osa-cu-bench-baseline/1"
@@ -202,7 +202,7 @@ defmodule OptimalSystemAgent.ComputerUseBench.SkyBenchTest do
       assert ok
       assert text =~ "OSA Computer-Use Bench"
       assert text =~ "natural_speech"
-      assert text =~ "107/107"
+      assert text =~ "131/131"
       assert text =~ "baseline: OK"
     end
 
@@ -211,8 +211,8 @@ defmodule OptimalSystemAgent.ComputerUseBench.SkyBenchTest do
       assert ok
       decoded = Jason.decode!(Enum.join(lines, "\n"))
       assert decoded["ok"] == true
-      assert decoded["total_cases"] == 107
-      assert length(decoded["suites"]) == 4
+      assert decoded["total_cases"] == 131
+      assert length(decoded["suites"]) == 5
     end
   end
 end
