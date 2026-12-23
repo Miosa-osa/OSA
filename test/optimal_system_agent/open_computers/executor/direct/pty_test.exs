@@ -192,6 +192,112 @@ defmodule OptimalSystemAgent.OpenComputers.Executor.Direct.PtyTest do
     end
   end
 
+  # ── What a person needs from a real terminal ─────────────────────────────────
+
+  describe "a usable terminal" do
+    test "a resize reaches the shell, even one sent the moment it opens", %{pty_pid: pty_pid} do
+      sid = gen_session_id()
+      open_session(pty_pid, sid)
+      assert {:ok, _} = await_frame(:pty_opened, 2_000)
+
+      cast_to_pty(pty_pid, {:pty_resize, %{session_id: sid, cols: 132, rows: 43}})
+      cast_to_pty(pty_pid, {:pty_input, %{session_id: sid, data: "sleep 2; stty size\n"}})
+      assert_received_output(sid, "43 132", 6_000)
+
+      cast_to_pty(pty_pid, {:pty_resize, %{session_id: sid, cols: 90, rows: 30}})
+      cast_to_pty(pty_pid, {:pty_input, %{session_id: sid, data: "stty size\n"}})
+      assert_received_output(sid, "30 90", 3_000)
+
+      close_session(pty_pid, sid)
+      await_frame(:pty_close, 1_000)
+    end
+
+    test "a person sees the prompt and what they type", %{pty_pid: pty_pid} do
+      sid = gen_session_id()
+      open_session(pty_pid, sid)
+      assert {:ok, _} = await_frame(:pty_opened, 2_000)
+      # Written in two halves, so that only the prompt itself can match.
+      cast_to_pty(pty_pid, {:pty_input, %{session_id: sid, data: "PS1='rea''dy> '\n"}})
+      assert_received_output(sid, "ready> ", 3_000)
+
+      cast_to_pty(pty_pid, {:pty_input, %{session_id: sid, data: "typed-not-run"}})
+      assert_received_output(sid, "typed-not-run", 3_000)
+
+      close_session(pty_pid, sid)
+    end
+
+    test "a machine that cannot open terminals says so in a word the platform knows", %{
+      pty_pid: pty_pid
+    } do
+      key = {OptimalSystemAgent.System.Erlexec, :status}
+      previous = :persistent_term.get(key, :ok)
+      on_exit(fn -> :persistent_term.put(key, previous) end)
+      :persistent_term.put(key, {:error, {:port_exited_with_status, 4}})
+
+      sid = gen_session_id()
+      open_session(pty_pid, sid)
+
+      assert {:ok, %{session_id: ^sid, reason: :pty_unavailable}} =
+               await_frame(:pty_error, 1_000)
+    end
+
+    test "closing the terminal ends its shell", %{pty_pid: pty_pid} do
+      sid = gen_session_id()
+      open_session(pty_pid, sid)
+      assert {:ok, _} = await_frame(:pty_opened, 2_000)
+      %{os_pid: os_pid} = :sys.get_state(pty_pid).sessions[sid]
+      cast_to_pty(pty_pid, {:pty_input, %{session_id: sid, data: "echo up-$((1+1))\n"}})
+      assert_received_output(sid, "up-2", 3_000)
+
+      close_session(pty_pid, sid)
+      assert eventually(fn -> os_pid not in :exec.which_children() end, 5_000)
+    end
+
+    test "zsh, the shell every Mac comes with, is allowed", %{pty_pid: pty_pid} do
+      if File.exists?("/bin/zsh") do
+        sid = gen_session_id()
+        open_session(pty_pid, sid, shell: "/bin/zsh")
+        assert {:ok, %{session_id: ^sid}} = await_frame(:pty_opened, 3_000)
+        close_session(pty_pid, sid)
+        await_frame(:pty_close, 1_000)
+      end
+    end
+
+    test "the shell knows it is a colour terminal, unless the request says otherwise", %{
+      pty_pid: pty_pid
+    } do
+      sid = gen_session_id()
+      open_session(pty_pid, sid)
+      assert {:ok, _} = await_frame(:pty_opened, 2_000)
+      cast_to_pty(pty_pid, {:pty_input, %{session_id: sid, data: "echo term=$TERM.\n"}})
+      assert_received_output(sid, "term=xterm-256color.", 3_000)
+      close_session(pty_pid, sid)
+      await_frame(:pty_close, 1_000)
+
+      other = gen_session_id()
+      open_session(pty_pid, other, env: [{"TERM", "vt100"}])
+      assert {:ok, _} = await_frame(:pty_opened, 2_000)
+      cast_to_pty(pty_pid, {:pty_input, %{session_id: other, data: "echo term=$TERM.\n"}})
+      assert_received_output(other, "term=vt100.", 3_000)
+      close_session(pty_pid, other)
+      await_frame(:pty_close, 1_000)
+    end
+
+    test "output that was sent on no longer counts towards the queue limit", %{pty_pid: pty_pid} do
+      sid = gen_session_id()
+      open_session(pty_pid, sid)
+      assert {:ok, _} = await_frame(:pty_opened, 2_000)
+
+      # More than the 4 MiB queue in total, but never more than a little unsent.
+      command = "head -c 6000000 /dev/zero | tr '\\0' 'x'; echo; echo all-$((40+2))-done\n"
+      cast_to_pty(pty_pid, {:pty_input, %{session_id: sid, data: command}})
+      assert :ok = drain_until(pty_pid, sid, "all-42-done", 20_000)
+
+      close_session(pty_pid, sid)
+      await_frame(:pty_close, 1_000)
+    end
+  end
+
   # ── Unknown session handling ──────────────────────────────────────────────────
 
   describe "unknown session" do
@@ -236,6 +342,41 @@ defmodule OptimalSystemAgent.OpenComputers.Executor.Direct.PtyTest do
       close_session(pty_pid, sid_a)
       close_session(pty_pid, sid_b)
       Process.sleep(200)
+    end
+  end
+
+  defp eventually(check, left) when left <= 0, do: check.()
+
+  defp eventually(check, left) do
+    check.() ||
+      (
+        Process.sleep(50)
+        eventually(check, left - 50)
+      )
+  end
+
+  # Reads output the way the session does: each chunk is acknowledged once it is sent on.
+  defp drain_until(pty_pid, sid, needle, timeout_ms, tail \\ "") do
+    receive do
+      {:send_frame, {:pty_output, %{session_id: ^sid, data: data}}} ->
+        PtyExecutor.output_sent(sid, byte_size(data))
+        joined = tail <> data
+
+        if String.contains?(joined, needle),
+          do: :ok,
+          else:
+            drain_until(
+              pty_pid,
+              sid,
+              needle,
+              timeout_ms,
+              binary_part(joined, byte_size(joined), -min(64, byte_size(joined)))
+            )
+
+      {:send_frame, {:pty_error, %{session_id: ^sid, reason: reason}}} ->
+        {:error, reason}
+    after
+      timeout_ms -> {:error, :timeout}
     end
   end
 

@@ -707,17 +707,14 @@ defmodule OptimalSystemAgent.Application do
   # different string that nothing ever reads. This loop used `String.trim/1`,
   # and U+FEFF is category Cf, not whitespace.
   # Running as root is normal inside a container and is NOT a boot failure —
-  # but one capability really is unavailable there, so say which one, once, at
-  # boot. Before this, root simply killed the boot with a MatchError in
-  # `CLI.serve/0` (erlexec's port program refuses to run as root); OSA now boots
-  # and prints what it gave up.
+  # but it is worth saying once, at boot. Terminals start erlexec on first use
+  # (`OptimalSystemAgent.System.Erlexec`), never here: its port program used to
+  # refuse root and take the whole boot down.
   defp warn_if_root do
     if OptimalSystemAgent.System.Erlexec.root?() do
       Logger.warning(
-        "[boot] Running as root. OSA runs normally, with one exception: OpenComputers " <>
-          "interactive PTY sessions (pty_open) are unavailable, because erlexec's port " <>
-          "program refuses to run as root. Nothing else is affected — shell_execute, " <>
-          "file tools, the HTTP API and the agent loop all work."
+        "[boot] Running as root. Everything OSA runs, OpenComputers terminals included, " <>
+          "runs as root too. Use another account if that is not what you want."
       )
     end
   rescue

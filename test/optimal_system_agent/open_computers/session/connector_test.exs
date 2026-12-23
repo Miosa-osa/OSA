@@ -140,6 +140,69 @@ defmodule OptimalSystemAgent.OpenComputers.Session.ConnectorTest do
     end
   end
 
+  describe "Session — a terminal, from the platform to a real shell and back" do
+    @tag :unix
+    test "opens, shows what a command prints, and closes" do
+      test_pid = self()
+
+      {:ok, listen_sock} =
+        :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+
+      {:ok, port} = :inet.port(listen_sock)
+
+      server_pid =
+        spawn_link(fn ->
+          {:ok, client_sock} = :gen_tcp.accept(listen_sock, 8_000)
+          ws_server_run(client_sock, test_pid)
+        end)
+
+      on_exit(fn ->
+        :gen_tcp.close(listen_sock)
+        if Process.alive?(server_pid), do: Process.exit(server_pid, :kill)
+      end)
+
+      toml_path = write_temp_toml("ws://127.0.0.1:#{port}/ws", "oc_host_testkey123")
+      on_exit(fn -> File.rm(toml_path) end)
+
+      alias OptimalSystemAgent.OpenComputers.{Config, FrameRouter}
+      alias OptimalSystemAgent.OpenComputers.Executor.Direct.Pty
+      start_supervised!({Config, path: toml_path}, id: :cfg_terminal)
+      start_supervised!({FrameRouter, []}, id: :fr_terminal)
+      start_supervised!(Pty, id: :pty_terminal)
+      start_supervised!({Session, []}, id: :session_terminal)
+
+      assert_receive {:ws_server_received, {:hello, _}}, 7_000
+      send(server_pid, {:ws_send, {:hello_ok, %{host_id: "h-abc", heartbeat_ms: 60_000}}})
+
+      # What the platform sends when somebody opens this machine's terminal in a browser.
+      request = %{session_id: "t-1", shell: "/bin/bash", cols: 100, rows: 30, cwd: "~", env: []}
+      send(server_pid, {:ws_send, {:pty_open_request, request}})
+      assert_receive {:ws_server_received, {:pty_opened, %{session_id: "t-1"}}}, 5_000
+
+      input = %{session_id: "t-1", data: "echo answer-$((40+2)); pwd; exit 3\n"}
+      send(server_pid, {:ws_send, {:pty_input, input}})
+      {output, exit_code} = terminal_until_close("t-1", "")
+      assert output =~ "answer-42"
+      assert output =~ System.user_home!()
+      assert exit_code == 3
+
+      # Everything that went out was taken off the queue again.
+      assert :sys.get_state(Pty).sessions == %{}
+    end
+  end
+
+  defp terminal_until_close(id, output) do
+    receive do
+      {:ws_server_received, {:pty_output, %{session_id: ^id, data: data}}} ->
+        terminal_until_close(id, output <> data)
+
+      {:ws_server_received, {:pty_close, %{session_id: ^id, exit_code: code}}} ->
+        {output, code}
+    after
+      8_000 -> flunk("the terminal never closed; it printed #{inspect(output)}")
+    end
+  end
+
   describe "Session — reconnect on unreachable host" do
     test "stays :disconnected and increments failure_count" do
       # Use a port that's guaranteed to be closed (bind then release).

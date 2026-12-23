@@ -10,6 +10,9 @@ defmodule OptimalSystemAgent.OpenComputers.Session.FrameRouter do
 
   alias OptimalSystemAgent.OpenComputers.Executor
   alias OptimalSystemAgent.OpenComputers.Executor.Direct.Desktop.{Controller, SessionGrant}
+  alias OptimalSystemAgent.OpenComputers.Executor.Direct.Pty
+
+  @terminal_frames [:pty_open_request, :pty_input, :pty_resize, :pty_close]
 
   @type action ::
           :noop
@@ -73,6 +76,14 @@ defmodule OptimalSystemAgent.OpenComputers.Session.FrameRouter do
     {[], state}
   end
 
+  # Terminals. The platform decides who may open one (the machine's owner, or somebody they
+  # shared it with) before it sends the first frame; nothing is opened before `hello_ok`.
+  def handle({tag, payload} = frame, %{phase: :active} = state)
+      when tag in @terminal_frames and is_map(payload) do
+    Pty.handle_frame(frame)
+    {[], state}
+  end
+
   def handle({:grant_renewed, %{new_token: new_token} = info}, state) do
     Logger.info(
       "[OpenComputers.Session] grant renewed old_jti=#{inspect(info[:old_jti])} new_jti=#{inspect(info[:new_jti])}"
@@ -82,7 +93,13 @@ defmodule OptimalSystemAgent.OpenComputers.Session.FrameRouter do
   end
 
   def handle(other, state) do
-    Logger.debug("[OpenComputers.Session] unhandled frame #{inspect(other)}")
+    # The name only: a frame can carry what somebody typed in a terminal.
+    Logger.debug("[OpenComputers.Session] unhandled frame #{frame_name(other)}")
     {[], state}
   end
+
+  defp frame_name(frame) when is_tuple(frame) and tuple_size(frame) > 0,
+    do: inspect(elem(frame, 0))
+
+  defp frame_name(_frame), do: "of an unknown shape"
 end

@@ -39,6 +39,25 @@ defmodule OptimalSystemAgent.OpenComputers.Session.FrameCodec do
     :node_id
   ]
 
+  # The same for terminals.
+  @terminal_wire_atoms [
+    :pty_open_request,
+    :pty_input,
+    :pty_resize,
+    :pty_close,
+    :session_id,
+    :shell,
+    :cols,
+    :rows,
+    :cwd,
+    :env,
+    :data,
+    :exit_code
+  ]
+
+  @doc false
+  def terminal_wire_atoms, do: @terminal_wire_atoms
+
   @doc false
   def desktop_wire_atoms, do: @desktop_wire_atoms
 
