@@ -15,6 +15,181 @@ defmodule OptimalSystemAgent.Agent.Loop.ContextCollapse do
 
   @max_attempts 3
 
+  # Overflow shrink ladder (opencode `SHRINK_STEPS`): on a reactive 413 the
+  # rejected request is retried at progressively smaller fractions of its
+  # original size instead of only withholding one more tool result per attempt.
+  @shrink_steps [0.85, 0.7, 0.5, 0.35]
+
+  @doc "The reactive-overflow shrink ladder, as fractions of the rejected request."
+  @spec shrink_steps() :: [float()]
+  def shrink_steps, do: @shrink_steps
+
+  @doc """
+  Shrink `messages` to at most `ratio` of its estimated token size.
+
+  First withholds the largest tool results (same shape as `collapse/2`, budget
+  driven rather than count driven); if that is not enough, drops whole oldest
+  turns from the front, always keeping the newest turn verbatim. Returns
+  `{:ok, shrunken}` when anything was reduced, or `{:error, :cannot_shrink}`
+  when there is nothing left to drop.
+  """
+  @spec shrink([map()], float()) :: {:ok, [map()]} | {:error, :cannot_shrink}
+  def shrink(messages, ratio)
+      when is_list(messages) and is_float(ratio) and ratio > 0.0 and ratio < 1.0 do
+    current = Compactor.estimate_tokens(messages)
+    target = trunc(current * ratio)
+
+    if current <= target do
+      {:ok, messages}
+    else
+      messages
+      |> withhold_tool_results_until(target)
+      |> drop_oldest_turns_until(target)
+      |> case do
+        ^messages -> {:error, :cannot_shrink}
+        shrunken -> {:ok, shrunken}
+      end
+    end
+  end
+
+  def shrink(_messages, _ratio), do: {:error, :cannot_shrink}
+
+  @doc """
+  Ladder-driven overflow recovery: pick the shrink fraction for `attempt`
+  (1-based) from `shrink_steps/0` and shrink; falls back to `collapse/2` when
+  shrinking cannot reduce the history.
+  """
+  @spec recover([map()], pos_integer()) :: {:ok, [map()]} | {:error, :cannot_collapse}
+  def recover(messages, attempt)
+      when is_list(messages) and is_integer(attempt) and attempt >= 1 do
+    ratio = Enum.at(@shrink_steps, attempt - 1, List.last(@shrink_steps))
+
+    case shrink(messages, ratio) do
+      {:ok, ^messages} -> collapse(messages, attempt)
+      {:ok, shrunken} -> {:ok, shrunken}
+      {:error, :cannot_shrink} -> collapse(messages, attempt)
+    end
+  end
+
+  def recover(messages, attempt), do: collapse(messages, attempt)
+
+  defp withhold_tool_results_until(messages, target) do
+    if Compactor.estimate_tokens(messages) <= target do
+      messages
+    else
+      tool_results =
+        messages
+        |> Enum.with_index()
+        |> Enum.filter(fn {msg, _idx} ->
+          (Map.get(msg, :role) || Map.get(msg, "role")) == "tool"
+        end)
+        |> Enum.map(fn {msg, idx} ->
+          content =
+            OptimalSystemAgent.Utils.Text.content_text(
+              Map.get(msg, :content) || Map.get(msg, "content")
+            )
+
+          {idx, byte_size(content), msg}
+        end)
+        |> Enum.reject(fn {_idx, _size, msg} -> withheld?(msg) end)
+        |> Enum.sort_by(fn {_idx, size, _msg} -> size end, :desc)
+
+      case tool_results do
+        [] ->
+          messages
+
+        [{idx, size, msg} | rest] ->
+          withheld_msg = put_withheld(msg, size, :ladder)
+
+          messages =
+            List.replace_at(messages, idx, withheld_msg)
+
+          if Compactor.estimate_tokens(messages) <= target do
+            messages
+          else
+            # Continue withholding the remaining results (recompute indices are
+            # stable: replacing a message never changes list positions).
+            withhold_remaining(messages, rest, target)
+          end
+      end
+    end
+  end
+
+  defp withhold_remaining(messages, [], _target), do: messages
+
+  defp withhold_remaining(messages, [{idx, size, msg} | rest], target) do
+    messages = List.replace_at(messages, idx, put_withheld(msg, size, :ladder))
+
+    if Compactor.estimate_tokens(messages) <= target do
+      messages
+    else
+      withhold_remaining(messages, rest, target)
+    end
+  end
+
+  defp withheld?(msg) do
+    content =
+      OptimalSystemAgent.Utils.Text.content_text(
+        Map.get(msg, :content) || Map.get(msg, "content")
+      )
+
+    String.contains?(content, "[Tool result withheld") or
+      String.contains?(content, "[Earlier turn dropped")
+  end
+
+  defp put_withheld(msg, original_size, :ladder) do
+    tool_name = Map.get(msg, :name) || Map.get(msg, :tool_call_id) || "tool"
+
+    Map.put(
+      msg,
+      :content,
+      "[Tool result withheld — #{tool_name}, #{original_size} bytes. " <>
+        "Context window overflow recovery (shrink ladder).]"
+    )
+  end
+
+  # Drop whole oldest turns from the front until under target, keeping any
+  # leading system messages and always the newest turn verbatim.
+  defp drop_oldest_turns_until(messages, target) do
+    {leading_system, rest} = Enum.split_while(messages, &(role_of(&1) == "system"))
+    {kept, dropped} = do_drop_turns(leading_system, rest, target, 0)
+
+    if dropped == 0 do
+      messages
+    else
+      notice = %{
+        role: "user",
+        content:
+          "[Earlier turn dropped — #{dropped} messages were removed during context " <>
+            "window overflow recovery. Continue from the summary and recent messages.]"
+      }
+
+      leading_system ++ [notice | kept]
+    end
+  end
+
+  defp do_drop_turns(leading, rest, target, dropped) do
+    if Compactor.estimate_tokens(leading ++ rest) <= target do
+      {rest, dropped}
+    else
+      boundaries =
+        rest
+        |> Enum.with_index()
+        |> Enum.filter(fn {msg, idx} -> idx > 0 and role_of(msg) == "user" end)
+        |> Enum.map(fn {_msg, idx} -> idx end)
+
+      case boundaries do
+        [] ->
+          {rest, dropped}
+
+        [split_at | _] ->
+          do_drop_turns(leading, Enum.drop(rest, split_at), target, dropped + split_at)
+      end
+    end
+  end
+
+  defp role_of(msg), do: to_string(Map.get(msg, :role) || Map.get(msg, "role") || "")
+
   @doc """
   Check if an error indicates context overflow.
   """

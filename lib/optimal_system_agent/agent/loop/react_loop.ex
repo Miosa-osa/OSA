@@ -585,89 +585,126 @@ defmodule OptimalSystemAgent.Agent.Loop.ReactLoop do
           cond do
             ProactiveCompaction.should_compact?(state, cw) ->
               before_count = length(state.messages)
-              known_tokens = Map.get(state, :last_input_tokens, 0)
 
-              # `overhead` - the system prompt + tool schemas the message-only
-              # estimate cannot see (`Agent.Compactor.total_and_overhead/2`) -
-              # is measured against the PRE-fold message list, then reapplied
-              # to the post-fold one in `refresh_tokens_after_fold/3` below. It
-              # stays constant across a fold, so this is what keeps the
-              # refreshed `last_input_tokens` equal to what the next request
-              # will actually carry instead of silently dropping tens of
-              # thousands of tokens for exactly one reading of the meter.
-              {_tokens_before, overhead} =
-                OptimalSystemAgent.Agent.Compactor.total_and_overhead(
-                  state.messages,
-                  known_tokens
-                )
+              # Prefer a background-precomputed fold (SP-8): it was built while
+              # usage sat above the high-water mark, so applying it here is
+              # microseconds instead of a blocking summarizer round trip. Any
+              # messages appended since it was built stay verbatim on the tail.
+              case ProactiveCompaction.take_precomputed(state) do
+                {:ok, pre} ->
+                  changed? = length(pre.messages) != before_count
 
-              compacted =
-                ProactiveCompaction.compact(
-                  state.messages,
-                  state.session_id,
-                  nil,
-                  :auto,
-                  # The RAW resolve, not `cw` above. `cw` already substituted
-                  # `CompactionThresholds.fallback_window/0` when the real
-                  # window is unknown, which is correct for the COMPACT
-                  # DECISION (a safety mechanism must not fail open just
-                  # because a model is unrecognised) but wrong for sizing the
-                  # kept-tail BUDGET: it would size the budget against a
-                  # guessed 200k window for a model that might have a much
-                  # smaller real one, keeping far more "verbatim" history than
-                  # such a model could afford and under-compacting exactly
-                  # the sessions this fallback exists to protect. Passing the
-                  # honest `{:ok, _} | :unknown` here — the same thing every
-                  # other `context_window:` call site in this codebase passes
-                  # (`Loop`'s `/compact` handlers, `ModelSwap`) — falls back
-                  # to the fixed-turn-count split when genuinely unknown.
-                  context_window: OptimalSystemAgent.Agent.Loop.ContextWindow.resolve(state),
-                  known_tokens: known_tokens
-                )
+                  if changed? do
+                    Observability.compaction(state, %{
+                      strategy: :proactive_precomputed,
+                      messages_before: before_count,
+                      messages_after: length(pre.messages),
+                      iteration: state.iteration
+                    })
+                  end
 
-              changed? = length(compacted) != before_count
+                  %{state | messages: pre.messages}
+                  |> refresh_tokens_after_fold(changed?, pre.overhead)
+                  |> Map.put(:just_compacted, changed?)
+                  |> Map.put(:just_compacted_overflow, false)
+                  |> Accounting.absorb_side_spend()
 
-              if changed? do
-                Observability.compaction(state, %{
-                  strategy: :proactive,
-                  messages_before: before_count,
-                  messages_after: length(compacted),
-                  iteration: state.iteration
-                })
+                :miss ->
+                  known_tokens = Map.get(state, :last_input_tokens, 0)
+
+                  # `overhead` - the system prompt + tool schemas the message-only
+                  # estimate cannot see (`Agent.Compactor.total_and_overhead/2`) -
+                  # is measured against the PRE-fold message list, then reapplied
+                  # to the post-fold one in `refresh_tokens_after_fold/3` below. It
+                  # stays constant across a fold, so this is what keeps the
+                  # refreshed `last_input_tokens` equal to what the next request
+                  # will actually carry instead of silently dropping tens of
+                  # thousands of tokens for exactly one reading of the meter.
+                  {_tokens_before, overhead} =
+                    OptimalSystemAgent.Agent.Compactor.total_and_overhead(
+                      state.messages,
+                      known_tokens
+                    )
+
+                  compacted =
+                    ProactiveCompaction.compact(
+                      state.messages,
+                      state.session_id,
+                      nil,
+                      :auto,
+                      # The RAW resolve, not `cw` above. `cw` already substituted
+                      # `CompactionThresholds.fallback_window/0` when the real
+                      # window is unknown, which is correct for the COMPACT
+                      # DECISION (a safety mechanism must not fail open just
+                      # because a model is unrecognised) but wrong for sizing the
+                      # kept-tail BUDGET: it would size the budget against a
+                      # guessed 200k window for a model that might have a much
+                      # smaller real one, keeping far more "verbatim" history than
+                      # such a model could afford and under-compacting exactly
+                      # the sessions this fallback exists to protect. Passing the
+                      # honest `{:ok, _} | :unknown` here — the same thing every
+                      # other `context_window:` call site in this codebase passes
+                      # (`Loop`'s `/compact` handlers, `ModelSwap`) — falls back
+                      # to the fixed-turn-count split when genuinely unknown.
+                      context_window: OptimalSystemAgent.Agent.Loop.ContextWindow.resolve(state),
+                      known_tokens: known_tokens
+                    )
+
+                  changed? = length(compacted) != before_count
+
+                  if changed? do
+                    Observability.compaction(state, %{
+                      strategy: :proactive,
+                      messages_before: before_count,
+                      messages_after: length(compacted),
+                      iteration: state.iteration
+                    })
+                  end
+
+                  # Flag a real compaction boundary so the terminal handler can inject a
+                  # post-compaction continuation (cleared when the model continues with a
+                  # tool call — see the tool-calls branch). Map.put, since the loop state
+                  # is a plain map that may not have this key at every entry point.
+                  # `ProactiveCompaction.compact/2` just made one or more summarizer
+                  # round-trips. They cost real money and used to be recorded
+                  # nowhere; they now stage into `Accounting`'s side ledger and are
+                  # billed to this session here. A no-op when nothing was staged.
+                  %{state | messages: compacted}
+                  |> refresh_tokens_after_fold(changed?, overhead)
+                  |> Map.put(:just_compacted, changed?)
+                  |> Map.put(:just_compacted_overflow, false)
+                  |> Accounting.absorb_side_spend()
               end
 
-              # Flag a real compaction boundary so the terminal handler can inject a
-              # post-compaction continuation (cleared when the model continues with a
-              # tool call — see the tool-calls branch). Map.put, since the loop state
-              # is a plain map that may not have this key at every entry point.
-              # `ProactiveCompaction.compact/2` just made one or more summarizer
-              # round-trips. They cost real money and used to be recorded
-              # nowhere; they now stage into `Accounting`'s side ledger and are
-              # billed to this session here. A no-op when nothing was staged.
-              %{state | messages: compacted}
-              |> refresh_tokens_after_fold(changed?, overhead)
-              |> Map.put(:just_compacted, changed?)
-              |> Map.put(:just_compacted_overflow, false)
-              |> Accounting.absorb_side_spend()
-
-            ProactiveCompaction.should_microcompact?(state, cw) ->
-              # Warning band: cheap standalone microcompact pass (truncate
-              # stale tool results, no LLM call) to delay full compaction.
-              # CC parity: apiMicrocompact pre-request pass.
-              #
-              # `maybe_flush/2` first: the memory flush band is a sub-band of
-              # this one, and durable notes must be harvested while the
-              # evidence is still verbatim in the window — microcompaction is
-              # already lossy. Once per compaction cycle (latched inside
-              # Memory.Flush), side-effecting pass-through.
-              state
-              |> ProactiveCompaction.maybe_flush(cw)
-              |> then(
-                &%{&1 | messages: OptimalSystemAgent.Agent.Compactor.micro_compact(&1.messages)}
-              )
-
             true ->
-              clear_stale_tool_results(state)
+              # Not compacting yet: once usage crosses the high-water mark
+              # (~70% of compact_at) start the summary in the background so the
+              # fold is ready when the threshold is actually crossed.
+              maybe_start_precompute(state, cw)
+
+              cond do
+                ProactiveCompaction.should_microcompact?(state, cw) ->
+                  # Warning band: cheap standalone microcompact pass (truncate
+                  # stale tool results, no LLM call) to delay full compaction.
+                  # CC parity: apiMicrocompact pre-request pass.
+                  #
+                  # `maybe_flush/2` first: the memory flush band is a sub-band of
+                  # this one, and durable notes must be harvested while the
+                  # evidence is still verbatim in the window — microcompaction is
+                  # already lossy. Once per compaction cycle (latched inside
+                  # Memory.Flush), side-effecting pass-through.
+                  state
+                  |> ProactiveCompaction.maybe_flush(cw)
+                  |> then(
+                    &%{
+                      &1
+                      | messages: OptimalSystemAgent.Agent.Compactor.micro_compact(&1.messages)
+                    }
+                  )
+
+                true ->
+                  clear_stale_tool_results(state)
+              end
           end
 
         _ ->
@@ -2742,9 +2779,10 @@ defmodule OptimalSystemAgent.Agent.Loop.ReactLoop do
         "Context overflow — attempting recovery (retry #{retry_num}/3, iteration #{state.iteration})"
       )
 
-      # Try context collapse first (cheap — just withhold large tool results)
+      # Try the shrink ladder first (opencode SHRINK_STEPS: 0.85/0.7/0.5/0.35
+      # of the rejected request), then context collapse, then full compaction.
       collapsed_messages =
-        case ContextCollapse.collapse(state.messages, retry_num) do
+        case ContextCollapse.recover(state.messages, retry_num) do
           {:ok, collapsed} ->
             collapsed
 
@@ -3556,6 +3594,24 @@ defmodule OptimalSystemAgent.Agent.Loop.ReactLoop do
     else
       state
     end
+  end
+
+  # Start background summary generation once usage crosses the precompute
+  # high-water mark (~70% of compact_at). Fire-and-forget: `take_precomputed/1`
+  # applies the candidate at the next threshold crossing. A no-op below the
+  # mark, when a candidate/in-flight task already exists, or when the session's
+  # precompute failure budget is spent.
+  defp maybe_start_precompute(state, cw) do
+    if ProactiveCompaction.should_precompute?(state, cw) do
+      ProactiveCompaction.start_precompute_async(state,
+        context_window: OptimalSystemAgent.Agent.Loop.ContextWindow.resolve(state),
+        known_tokens: Map.get(state, :last_input_tokens, 0)
+      )
+    end
+
+    :ok
+  rescue
+    _ -> :ok
   end
 
   defp refresh_tokens_after_fold(state, false, _overhead), do: state

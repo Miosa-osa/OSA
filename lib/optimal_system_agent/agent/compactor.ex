@@ -878,6 +878,14 @@ defmodule OptimalSystemAgent.Agent.Compactor do
           restored
         end
 
+      # Post-compaction reload manifest: instructions/skills/plan/recent files
+      # to re-attach after the fold.
+      restored =
+        case OptimalSystemAgent.Agent.Loop.CompactionReload.build_manifest_message(session_id) do
+          nil -> restored
+          manifest_msg -> restored ++ [manifest_msg]
+        end
+
       # The injections are advisory; the compaction is the point. If they would
       # cost more than the steps reclaimed, keep the compacted history and drop
       # the injections rather than the other way round — that is what keeps a
