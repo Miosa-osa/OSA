@@ -540,8 +540,15 @@ defmodule OptimalSystemAgent.Signal.Reflex do
   @doc "Clean/normalize text the way Sky's `cleanText` does."
   @spec clean_text(String.t(), non_neg_integer()) :: String.t()
   def clean_text(raw, max) when is_binary(raw) do
-    raw
-    |> String.replace(~r/[\x00-\x1f\x7f-\x9f]/, " ")
+    # Bound and UTF-8-scrub the input before any regex runs: an utterance is
+    # short, but the same function is called on the latest user message, which
+    # can be a huge oversized turn or a context-collapse notice. Running PCRE
+    # over megabytes is slow and raises on invalid UTF-8 with the /u flag.
+    bound = max(max * 8, 4_096)
+    bounded = OptimalSystemAgent.Utils.Text.utf8_head(raw, min(byte_size(raw), bound))
+
+    bounded
+    |> String.replace(~r/[\x00-\x1f\x7f-\x9f]/u, " ")
     |> String.replace(~r/\s+/u, " ")
     |> String.trim()
     |> String.slice(0, max)
