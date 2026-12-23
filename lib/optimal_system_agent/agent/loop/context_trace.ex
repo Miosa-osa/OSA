@@ -152,6 +152,7 @@ defmodule OptimalSystemAgent.Agent.Loop.ContextTrace do
       top_tool_results: top_tool_results,
       tool_results_by_name: tool_by_name,
       duplicate_payloads: dups,
+      cache: cache_metrics(session_id),
       extra: Map.new(extra)
     }
 
@@ -166,12 +167,15 @@ defmodule OptimalSystemAgent.Agent.Loop.ContextTrace do
   @spec usage(String.t(), map(), keyword()) :: :ok
   def usage(session_id, usage, extra \\ []) do
     if enabled?() do
+      normalized = normalize_usage(usage)
+
       rec = %{
         kind: "usage",
         seq: Process.get(:osa_ctx_trace_seq),
         ts: System.system_time(:millisecond),
         session_id: session_id,
-        usage: normalize_usage(usage),
+        usage: normalized,
+        cache: usage_cache_metrics(normalized),
         extra: Map.new(extra)
       }
 
@@ -186,6 +190,48 @@ defmodule OptimalSystemAgent.Agent.Loop.ContextTrace do
   end
 
   defp normalize_usage(_), do: %{}
+
+  # Cache-read/write token metrics for the request trace. Providers report
+  # cache tokens under different key names (Anthropic: cache_read_input_tokens
+  # / cache_creation_input_tokens; OpenAI: cached_tokens / cache_write_tokens).
+  defp usage_cache_metrics(usage) do
+    read =
+      int_of(
+        usage["cache_read_input_tokens"] || usage["cache_read_tokens"] ||
+          usage["cached_input_tokens"]
+      )
+
+    write =
+      int_of(usage["cache_creation_input_tokens"] || usage["cache_write_input_tokens"])
+
+    input = int_of(usage["input_tokens"])
+    total = input + read + write
+
+    %{
+      read_tokens: read,
+      write_tokens: write,
+      input_tokens: input,
+      hit_rate: if(total > 0, do: Float.round(read / total, 4), else: 0.0)
+    }
+  end
+
+  defp cache_metrics(session_id) do
+    status = OptimalSystemAgent.Providers.CacheAttribution.status(session_id)
+
+    %{
+      hit_rate: status.hit_rate,
+      requests: status.requests,
+      token_cost: status.token_cost,
+      last_break: status.last_break,
+      cold_run: status.cold_run
+    }
+  rescue
+    _ -> %{hit_rate: nil, requests: 0, token_cost: 0, last_break: nil, cold_run: 0}
+  end
+
+  defp int_of(v) when is_integer(v) and v >= 0, do: v
+  defp int_of(v) when is_float(v) and v >= 0, do: trunc(v)
+  defp int_of(_), do: 0
 
   defp bump(key) do
     n = (Process.get(key) || 0) + 1

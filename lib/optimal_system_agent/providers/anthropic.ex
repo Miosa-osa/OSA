@@ -88,6 +88,7 @@ defmodule OptimalSystemAgent.Providers.Anthropic do
       }
       |> maybe_add_system(system_text)
       |> maybe_add_tools(opts)
+      |> mark_history_cache_boundary()
       |> maybe_add_thinking(thinking)
       |> maybe_add_output_config(model, opts)
       |> apply_service_tier(opts)
@@ -257,6 +258,7 @@ defmodule OptimalSystemAgent.Providers.Anthropic do
       }
       |> maybe_add_system(system_text)
       |> maybe_add_tools(opts)
+      |> mark_history_cache_boundary()
       |> maybe_add_thinking(thinking)
       |> maybe_add_output_config(model, opts)
       |> apply_service_tier(opts)
@@ -1824,6 +1826,93 @@ defmodule OptimalSystemAgent.Providers.Anthropic do
         body
     end
   end
+
+  # Opt-in rolling history breakpoint for the native Anthropic route
+  # (`config :optimal_system_agent, anthropic_history_cache_breakpoint: true`).
+  #
+  # Native Anthropic places breakpoints only on system blocks and the last
+  # stable tool definition, so the cached prefix ends where history begins and
+  # in-place pruning of an old tool result stays free (see
+  # `test/optimal_system_agent/providers/history_cache_breakpoint_test.exs`).
+  # Turning this flag on additionally caches the conversation prefix by marking
+  # the last content block of the last message, matching the OpenRouter compat
+  # route's rolling breakpoint — at the cost of that pruning property. Off by
+  # default so the documented invariant holds unless an operator opts in.
+  @doc false
+  def mark_history_cache_boundary(body) when is_map(body) do
+    enabled? =
+      Application.get_env(:optimal_system_agent, :anthropic_history_cache_breakpoint, false) ==
+        true
+
+    messages = Map.get(body, :messages)
+
+    if enabled? and prompt_caching_enabled?() and is_list(messages) and messages != [] and
+         breakpoints_in(body) < @max_cache_breakpoints do
+      Map.put(body, :messages, List.update_at(messages, -1, &mark_last_content_block/1))
+    else
+      body
+    end
+  end
+
+  def mark_history_cache_boundary(body), do: body
+
+  @doc false
+  def breakpoints_in(body) when is_map(body) do
+    tools = Map.get(body, :tools) || []
+
+    system_markers =
+      case Map.get(body, :system) do
+        blocks when is_list(blocks) -> Enum.count(blocks, &Map.has_key?(&1, "cache_control"))
+        _ -> 0
+      end
+
+    message_markers =
+      body
+      |> Map.get(:messages, [])
+      |> List.wrap()
+      |> Enum.count(fn msg ->
+        case Map.get(msg, "content") || Map.get(msg, :content) do
+          blocks when is_list(blocks) ->
+            Enum.any?(blocks, fn
+              b when is_map(b) -> Map.has_key?(b, "cache_control")
+              _ -> false
+            end)
+
+          _ ->
+            false
+        end
+      end)
+
+    Enum.count(tools, &Map.has_key?(&1, "cache_control")) + system_markers + message_markers
+  end
+
+  def breakpoints_in(_), do: 0
+
+  defp mark_last_content_block(msg) when is_map(msg) do
+    case Map.get(msg, "content") || Map.get(msg, :content) do
+      content when is_binary(content) and content != "" ->
+        Map.put(msg, "content", [
+          %{"type" => "text", "text" => content, "cache_control" => %{"type" => "ephemeral"}}
+        ])
+
+      blocks when is_list(blocks) and blocks != [] ->
+        marked =
+          List.update_at(blocks, -1, fn
+            block when is_map(block) ->
+              Map.put(block, "cache_control", %{"type" => "ephemeral"})
+
+            other ->
+              other
+          end)
+
+        Map.put(msg, "content", marked)
+
+      _ ->
+        msg
+    end
+  end
+
+  defp mark_last_content_block(msg), do: msg
 
   defp extract_content(%{"content" => blocks}) when is_list(blocks) do
     blocks
