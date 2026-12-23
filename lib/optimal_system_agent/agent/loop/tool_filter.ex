@@ -458,6 +458,14 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolFilter do
   defp apply_computer_use_focus([], _state), do: []
 
   defp apply_computer_use_focus(tools, state) do
+    if ComputerUseProfile.active?(state) do
+      tools
+    else
+      apply_computer_use_focus_legacy(tools, state)
+    end
+  end
+
+  defp apply_computer_use_focus_legacy(tools, state) do
     last_used_cu =
       Enum.any?(state.messages, fn msg ->
         msg[:name] == "computer_use" or

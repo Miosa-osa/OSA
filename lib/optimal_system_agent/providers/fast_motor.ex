@@ -31,7 +31,10 @@ defmodule OptimalSystemAgent.Providers.FastMotor do
   @no_reply_sentinel "NO_REPLY"
 
   @defaults %{
-    gemini: %{model: "gemini-2.5-flash", endpoint: "https://generativelanguage.googleapis.com/v1beta"},
+    gemini: %{
+      model: "gemini-2.5-flash",
+      endpoint: "https://generativelanguage.googleapis.com/v1beta"
+    },
     deepseek: %{model: "deepseek-chat", endpoint: "https://api.deepseek.com/v1"},
     openai: %{model: "gpt-4.1-mini", endpoint: "https://api.openai.com/v1"},
     xai: %{model: "grok-4.20-non-reasoning", endpoint: "https://api.x.ai/v1"},
@@ -178,8 +181,11 @@ defmodule OptimalSystemAgent.Providers.FastMotor do
     if http_url?(explicit_url) do
       is_gemini_host =
         case URI.parse(explicit_url) do
-          %URI{host: host} when is_binary(host) -> String.contains?(String.downcase(host), "googleapis.com")
-          _ -> false
+          %URI{host: host} when is_binary(host) ->
+            String.contains?(String.downcase(host), "googleapis.com")
+
+          _ ->
+            false
         end
 
       provider = if is_gemini_host, do: :gemini, else: :local_openai
@@ -275,16 +281,32 @@ defmodule OptimalSystemAgent.Providers.FastMotor do
 
     cond do
       String.starts_with?(lower, "mlx:") ->
-        %{provider: :local_openai, local_kind: :mlx, model: non_empty(String.slice(raw, 4..-1//1))}
+        %{
+          provider: :local_openai,
+          local_kind: :mlx,
+          model: non_empty(String.slice(raw, 4..-1//1))
+        }
 
       String.starts_with?(lower, "ollama:") ->
-        %{provider: :local_openai, local_kind: :ollama, model: non_empty(String.slice(raw, 7..-1//1))}
+        %{
+          provider: :local_openai,
+          local_kind: :ollama,
+          model: non_empty(String.slice(raw, 7..-1//1))
+        }
 
       String.starts_with?(lower, "local-openai:") ->
-        %{provider: :local_openai, local_kind: :local, model: non_empty(String.slice(raw, 13..-1//1))}
+        %{
+          provider: :local_openai,
+          local_kind: :local,
+          model: non_empty(String.slice(raw, 13..-1//1))
+        }
 
       String.starts_with?(lower, "local:") ->
-        %{provider: :local_openai, local_kind: :local, model: non_empty(String.slice(raw, 6..-1//1))}
+        %{
+          provider: :local_openai,
+          local_kind: :local,
+          model: non_empty(String.slice(raw, 6..-1//1))
+        }
 
       String.starts_with?(lower, "gemini:") ->
         %{provider: :gemini, model: non_empty(String.slice(raw, 7..-1//1))}
@@ -359,11 +381,21 @@ defmodule OptimalSystemAgent.Providers.FastMotor do
     non_empty(env["MIOSA_SKY_DIRECT_MOTOR_MODEL"]) ||
       hint_model ||
       case provider do
-        :gemini -> non_empty(env["SKY_GEMINI_MODEL"]) || @defaults.gemini.model
-        :deepseek -> non_empty(env["SKY_DEEPSEEK_MODEL"]) || @defaults.deepseek.model
-        :openai -> non_empty(env["SKY_OPENAI_MODEL"]) || @defaults.openai.model
-        :xai -> non_empty(env["SKY_XAI_MODEL"]) || @defaults.xai.model
-        :openrouter -> non_empty(env["SKY_OPENROUTER_MODEL"]) || @defaults.openrouter.model
+        :gemini ->
+          non_empty(env["SKY_GEMINI_MODEL"]) || @defaults.gemini.model
+
+        :deepseek ->
+          non_empty(env["SKY_DEEPSEEK_MODEL"]) || @defaults.deepseek.model
+
+        :openai ->
+          non_empty(env["SKY_OPENAI_MODEL"]) || @defaults.openai.model
+
+        :xai ->
+          non_empty(env["SKY_XAI_MODEL"]) || @defaults.xai.model
+
+        :openrouter ->
+          non_empty(env["SKY_OPENROUTER_MODEL"]) || @defaults.openrouter.model
+
         :local_openai ->
           keys =
             case local_kind do
@@ -384,9 +416,14 @@ defmodule OptimalSystemAgent.Providers.FastMotor do
       true ->
         keys =
           case local_kind do
-            :mlx -> ["MLX_SERVER_URL", "SKY_LOCAL_MOTOR_URL", "OLLAMA_OPENAI_URL", "LM_STUDIO_URL"]
-            :ollama -> ["OLLAMA_OPENAI_URL", "SKY_LOCAL_MOTOR_URL", "MLX_SERVER_URL", "LM_STUDIO_URL"]
-            _ -> @local_url_keys
+            :mlx ->
+              ["MLX_SERVER_URL", "SKY_LOCAL_MOTOR_URL", "OLLAMA_OPENAI_URL", "LM_STUDIO_URL"]
+
+            :ollama ->
+              ["OLLAMA_OPENAI_URL", "SKY_LOCAL_MOTOR_URL", "MLX_SERVER_URL", "LM_STUDIO_URL"]
+
+            _ ->
+              @local_url_keys
           end
 
         case first_env(env, keys) do
@@ -479,10 +516,11 @@ defmodule OptimalSystemAgent.Providers.FastMotor do
           if api_key, do: Map.put(headers, "authorization", "Bearer " <> api_key), else: headers
 
         prompt_cache_key =
-          non_empty(Map.get(input, :prompt_cache_key)) || non_empty(Map.get(config, :prompt_cache_key))
+          non_empty(Map.get(input, :prompt_cache_key)) ||
+            non_empty(Map.get(config, :prompt_cache_key))
 
         messages =
-          (if system_prompt, do: [%{role: "system", content: system_prompt}], else: []) ++
+          if(system_prompt, do: [%{role: "system", content: system_prompt}], else: []) ++
             Enum.map(turns, &openai_message/1)
 
         body =
@@ -591,7 +629,14 @@ defmodule OptimalSystemAgent.Providers.FastMotor do
     turns =
       cond do
         Map.has_key?(input, :prompt) and input.prompt != nil ->
-          turns ++ [%{role: "user", content: to_string(input.prompt), images: Map.get(input, :images) || []}]
+          turns ++
+            [
+              %{
+                role: "user",
+                content: to_string(input.prompt),
+                images: Map.get(input, :images) || []
+              }
+            ]
 
         (Map.get(input, :images) || []) != [] ->
           case List.last(turns) do
@@ -689,14 +734,21 @@ defmodule OptimalSystemAgent.Providers.FastMotor do
 
           delta =
             parts
-            |> Enum.filter(fn p -> Map.get(p, "thought") != true and is_binary(Map.get(p, "text")) end)
+            |> Enum.filter(fn p ->
+              Map.get(p, "thought") != true and is_binary(Map.get(p, "text"))
+            end)
             |> Enum.map_join("", &Map.get(&1, "text"))
 
           {delta, Map.get(first, "finishReason")}
         else
           first = rec |> Map.get("choices", []) |> List.first() || %{}
           delta_obj = Map.get(first, "delta") || %{}
-          delta = if is_binary(Map.get(delta_obj, "content")), do: Map.get(delta_obj, "content"), else: ""
+
+          delta =
+            if is_binary(Map.get(delta_obj, "content")),
+              do: Map.get(delta_obj, "content"),
+              else: ""
+
           {delta, Map.get(first, "finish_reason")}
         end
 
@@ -716,8 +768,14 @@ defmodule OptimalSystemAgent.Providers.FastMotor do
       end
 
     text
-    |> then(&Regex.replace(~r/Bearer\s+[A-Za-z0-9._\-+\/=]+/i, &1, "Bearer [REDACTED]", global: true))
-    |> then(&Regex.replace(~r/\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,})\b/, &1, "[REDACTED]", global: true))
+    |> then(
+      &Regex.replace(~r/Bearer\s+[A-Za-z0-9._\-+\/=]+/i, &1, "Bearer [REDACTED]", global: true)
+    )
+    |> then(
+      &Regex.replace(~r/\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,})\b/, &1, "[REDACTED]",
+        global: true
+      )
+    )
     |> then(&Regex.replace(~r/([?&]key=)[^&\s]+/i, &1, "\\1[REDACTED]", global: true))
   end
 

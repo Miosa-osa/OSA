@@ -84,7 +84,8 @@ defmodule OptimalSystemAgent.Providers.ComputerUseRouter do
 
   @doc "True for computer_use actions that are safe to follow with a fast step."
   @spec simple_cu_action?(term()) :: boolean()
-  def simple_cu_action?(action) when is_atom(action), do: simple_cu_action?(Atom.to_string(action))
+  def simple_cu_action?(action) when is_atom(action),
+    do: simple_cu_action?(Atom.to_string(action))
 
   def simple_cu_action?(action) when is_binary(action),
     do: String.downcase(String.trim(action)) in @simple_cu_actions

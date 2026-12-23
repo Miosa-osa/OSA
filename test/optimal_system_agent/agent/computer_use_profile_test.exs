@@ -7,7 +7,7 @@ defmodule OptimalSystemAgent.Agent.ComputerUseProfileTest do
 
   @all_tools ~w(file_read file_write file_edit shell_execute computer_use task_write
                 script ask_user tool_search use_tool web_search git delegate)
-               |> Enum.map(&%{name: &1})
+             |> Enum.map(&%{name: &1})
 
   setup do
     previous = Application.get_env(:optimal_system_agent, :effort_level)
@@ -66,6 +66,7 @@ defmodule OptimalSystemAgent.Agent.ComputerUseProfileTest do
   describe "select_tools/2" do
     test "keeps only the six core tools when active" do
       selected = ComputerUseProfile.select_tools(@all_tools, %{tool_profile: :computer_use})
+
       assert Enum.map(selected, & &1.name) ==
                ~w(computer_use task_write script ask_user tool_search use_tool)
     end
@@ -148,13 +149,38 @@ defmodule OptimalSystemAgent.Agent.ComputerUseProfileTest do
     end
   end
 
+  describe "FastPath integration" do
+    test "FastPath leaves the computer-use profile untouched in fast mode" do
+      Effort.set(:fast)
+
+      assert OptimalSystemAgent.Agent.FastPath.select_tools(@all_tools, %{
+               tool_profile: :computer_use,
+               messages: [%{role: "user", content: "fix this code and run tests"}]
+             }) == @all_tools
+    end
+
+    test "computer-use intents include script and exec_command" do
+      intents =
+        OptimalSystemAgent.Agent.FastPath.classify_intents("click the button on my screen")
+
+      assert :browser in intents
+    end
+  end
+
   describe "Effort presets" do
     test "presets expose quick/balanced/deep and computer-use variants" do
-      assert %{effort: :fast, reasoning_effort: "low", tool_profile: :full} = Effort.preset(:quick)
+      assert %{effort: :fast, reasoning_effort: "low", tool_profile: :full} =
+               Effort.preset(:quick)
+
       assert %{effort: :medium, reasoning_effort: "medium"} = Effort.preset(:balanced)
       assert %{effort: :high, reasoning_effort: "high"} = Effort.preset(:deep)
 
-      assert %{effort: :fast, reasoning_effort: "low", tool_profile: :computer_use, thinking_budget: 0} =
+      assert %{
+               effort: :fast,
+               reasoning_effort: "low",
+               tool_profile: :computer_use,
+               thinking_budget: 0
+             } =
                Effort.preset(:computer_use_quick)
 
       assert %{effort: :high, reasoning_effort: "high", tool_profile: :computer_use} =

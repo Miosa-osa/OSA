@@ -116,7 +116,8 @@ defmodule OptimalSystemAgent.Agent.ReasoningPolicy do
     end
   end
 
-  defp to_effort_string(effort) when is_atom(effort), do: effort |> Atom.to_string() |> String.downcase()
+  defp to_effort_string(effort) when is_atom(effort),
+    do: effort |> Atom.to_string() |> String.downcase()
 
   defp to_effort_string(effort) when is_binary(effort),
     do: effort |> String.trim() |> String.downcase()

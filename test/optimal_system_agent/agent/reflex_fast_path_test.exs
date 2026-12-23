@@ -20,7 +20,9 @@ defmodule OptimalSystemAgent.Agent.ReflexFastPathTest do
   end
 
   test "handles a simple open-app command" do
-    assert {:handled, decision} = ReflexFastPath.intercept(state("Open Finder"), platform: "darwin")
+    assert {:handled, decision} =
+             ReflexFastPath.intercept(state("Open Finder"), platform: "darwin")
+
     assert decision.action == "open_app"
     assert decision.target == "Finder"
   end
@@ -43,7 +45,10 @@ defmodule OptimalSystemAgent.Agent.ReflexFastPathTest do
 
   test "passes through empty or missing user messages" do
     assert ReflexFastPath.intercept(%{messages: []}) == :passthrough
-    assert ReflexFastPath.intercept(%{messages: [%{role: "assistant", content: "hi"}]}) == :passthrough
+
+    assert ReflexFastPath.intercept(%{messages: [%{role: "assistant", content: "hi"}]}) ==
+             :passthrough
+
     assert ReflexFastPath.intercept(state("   ")) == :passthrough
   end
 

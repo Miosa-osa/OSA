@@ -24,7 +24,15 @@ defmodule OptimalSystemAgent.Agent.SkyRollingContextTest do
   describe "telemetry" do
     test "create_telemetry returns zeroed struct-like map" do
       t = RC.create_telemetry()
-      assert t == %{input_tokens: 0, compactions: 0, turns: 0, last_turn_at: nil, has_normal_chat_turns: false, image_bytes: 0}
+
+      assert t == %{
+               input_tokens: 0,
+               compactions: 0,
+               turns: 0,
+               last_turn_at: nil,
+               has_normal_chat_turns: false,
+               image_bytes: 0
+             }
     end
 
     test "record_image_bytes accumulates positive values only" do
@@ -124,18 +132,30 @@ defmodule OptimalSystemAgent.Agent.SkyRollingContextTest do
     end
 
     test "image_bytes wins over everything" do
-      t = %{RC.create_telemetry() | input_tokens: 60_000, compactions: 1, turns: 50, has_normal_chat_turns: true}
+      t = %{
+        RC.create_telemetry()
+        | input_tokens: 60_000,
+          compactions: 1,
+          turns: 50,
+          has_normal_chat_turns: true
+      }
+
       t = Map.put(t, :has_normal_chat_turns, true)
-      assert decide(%{telemetry: t, has_native_session: true, image_bytes: 16_000_000}) == {:rotate, :image_bytes}
+
+      assert decide(%{telemetry: t, has_native_session: true, image_bytes: 16_000_000}) ==
+               {:rotate, :image_bytes}
     end
 
     test "input_tokens threshold at 50K" do
-      assert decide(%{telemetry: %{RC.create_telemetry() | input_tokens: 50_000}}) == {:rotate, :input_tokens}
+      assert decide(%{telemetry: %{RC.create_telemetry() | input_tokens: 50_000}}) ==
+               {:rotate, :input_tokens}
+
       assert decide(%{telemetry: %{RC.create_telemetry() | input_tokens: 49_999}}) == :no_rotate
     end
 
     test "any compaction rotates" do
-      assert decide(%{telemetry: %{RC.create_telemetry() | compactions: 1}}) == {:rotate, :compaction}
+      assert decide(%{telemetry: %{RC.create_telemetry() | compactions: 1}}) ==
+               {:rotate, :compaction}
     end
 
     test "max turns threshold at 40" do
@@ -164,7 +184,10 @@ defmodule OptimalSystemAgent.Agent.SkyRollingContextTest do
     end
 
     test "custom thresholds override defaults" do
-      assert decide(%{telemetry: %{RC.create_telemetry() | input_tokens: 100}, thresholds: %{max_input_tokens: 100}}) == {:rotate, :input_tokens}
+      assert decide(%{
+               telemetry: %{RC.create_telemetry() | input_tokens: 100},
+               thresholds: %{max_input_tokens: 100}
+             }) == {:rotate, :input_tokens}
     end
   end
 
@@ -258,7 +281,10 @@ defmodule OptimalSystemAgent.Agent.SkyRollingContextTest do
       # wrapper tags are outside the budget (same as Sky)
       assert String.ends_with?(out, "\n\nprompt")
       context_part = String.split(out, "\n\nprompt") |> hd()
-      inner = String.replace(context_part, ~r/^<sky_recent_context>\n|\n<\/sky_recent_context>$/, "")
+
+      inner =
+        String.replace(context_part, ~r/^<sky_recent_context>\n|\n<\/sky_recent_context>$/, "")
+
       assert String.length(inner) <= 300
       assert out =~ "bbb"
     end

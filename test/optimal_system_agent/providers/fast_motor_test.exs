@@ -54,10 +54,19 @@ defmodule OptimalSystemAgent.Providers.FastMotorTest do
 
       assert req.provider == :gemini
       assert req.method == "POST"
-      assert req.url == "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
+
+      assert req.url ==
+               "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
+
       assert req.headers["x-goog-api-key"] == "AIza-test-key"
       assert req.headers["accept"] == "text/event-stream"
-      assert req.body.generationConfig == %{thinkingConfig: %{thinkingBudget: 0}, maxOutputTokens: 128, temperature: 0.1}
+
+      assert req.body.generationConfig == %{
+               thinkingConfig: %{thinkingBudget: 0},
+               maxOutputTokens: 128,
+               temperature: 0.1
+             }
+
       assert req.body.systemInstruction == %{parts: [%{text: "Be quick."}]}
       assert req.body.contents == [%{role: "user", parts: [%{text: "click Save"}]}]
     end
@@ -68,14 +77,23 @@ defmodule OptimalSystemAgent.Providers.FastMotorTest do
       req =
         FastMotor.build_request(config, %{
           messages: [
-            %{role: "user", content: "look", images: [%{data: "data:image/png;base64,AAAA", mime_type: "image/png"}]},
+            %{
+              role: "user",
+              content: "look",
+              images: [%{data: "data:image/png;base64,AAAA", mime_type: "image/png"}]
+            },
             %{role: "assistant", content: "ok"}
           ]
         })
 
       [user_msg, assistant_msg] = req.body.contents
       assert user_msg.role == "user"
-      assert Enum.any?(user_msg.parts, &match?(%{inlineData: %{mimeType: "image/png", data: "AAAA"}}, &1))
+
+      assert Enum.any?(
+               user_msg.parts,
+               &match?(%{inlineData: %{mimeType: "image/png", data: "AAAA"}}, &1)
+             )
+
       assert assistant_msg == %{role: "model", parts: [%{text: "ok"}]}
     end
 
@@ -112,11 +130,14 @@ defmodule OptimalSystemAgent.Providers.FastMotorTest do
 
       req =
         FastMotor.build_request(config, %{
-          messages: [%{role: "user", content: "see", images: [%{data: "data:image/jpeg;base64,BBBB"}]}]
+          messages: [
+            %{role: "user", content: "see", images: [%{data: "data:image/jpeg;base64,BBBB"}]}
+          ]
         })
 
       [msg] = req.body.messages
       assert msg.role == "user"
+
       assert msg.content == [
                %{type: "text", text: "see"},
                %{type: "image_url", image_url: %{url: "data:image/jpeg;base64,BBBB"}}
@@ -158,7 +179,11 @@ defmodule OptimalSystemAgent.Providers.FastMotorTest do
     test "system prompt is prepended for openai-compatible providers" do
       config = %{provider: :openai, api_key: "k"}
       req = FastMotor.build_request(config, %{system_prompt: "sys", prompt: "user"})
-      assert req.body.messages == [%{role: "system", content: "sys"}, %{role: "user", content: "user"}]
+
+      assert req.body.messages == [
+               %{role: "system", content: "sys"},
+               %{role: "user", content: "user"}
+             ]
     end
   end
 
@@ -204,7 +229,10 @@ defmodule OptimalSystemAgent.Providers.FastMotorTest do
       raw =
         Jason.encode!(%{
           candidates: [
-            %{content: %{parts: [%{text: "thinking", thought: true}, %{text: "hello"}]}, finishReason: "STOP"}
+            %{
+              content: %{parts: [%{text: "thinking", thought: true}, %{text: "hello"}]},
+              finishReason: "STOP"
+            }
           ]
         })
 
@@ -253,15 +281,48 @@ defmodule OptimalSystemAgent.Providers.FastMotorTest do
 
   describe "parse_model_hint/1 and parse_provider_alias/1" do
     test "model hints" do
-      assert FastMotor.parse_model_hint("gemini-2.5-flash") == %{provider: :gemini, model: "gemini-2.5-flash"}
+      assert FastMotor.parse_model_hint("gemini-2.5-flash") == %{
+               provider: :gemini,
+               model: "gemini-2.5-flash"
+             }
+
       assert FastMotor.parse_model_hint("gemini:pro") == %{provider: :gemini, model: "pro"}
-      assert FastMotor.parse_model_hint("deepseek-chat") == %{provider: :deepseek, model: "deepseek-chat"}
-      assert FastMotor.parse_model_hint("openai:gpt-4.1-mini") == %{provider: :openai, model: "gpt-4.1-mini"}
+
+      assert FastMotor.parse_model_hint("deepseek-chat") == %{
+               provider: :deepseek,
+               model: "deepseek-chat"
+             }
+
+      assert FastMotor.parse_model_hint("openai:gpt-4.1-mini") == %{
+               provider: :openai,
+               model: "gpt-4.1-mini"
+             }
+
       assert FastMotor.parse_model_hint("grok-4") == %{provider: :xai, model: "grok-4"}
-      assert FastMotor.parse_model_hint("openrouter/google/gemini") == %{provider: :openrouter, model: "google/gemini"}
-      assert FastMotor.parse_model_hint("mlx:qwen") == %{provider: :local_openai, local_kind: :mlx, model: "qwen"}
-      assert FastMotor.parse_model_hint("ollama:qwen3:1.7b") == %{provider: :local_openai, local_kind: :ollama, model: "qwen3:1.7b"}
-      assert FastMotor.parse_model_hint("local:qwen") == %{provider: :local_openai, local_kind: :local, model: "qwen"}
+
+      assert FastMotor.parse_model_hint("openrouter/google/gemini") == %{
+               provider: :openrouter,
+               model: "google/gemini"
+             }
+
+      assert FastMotor.parse_model_hint("mlx:qwen") == %{
+               provider: :local_openai,
+               local_kind: :mlx,
+               model: "qwen"
+             }
+
+      assert FastMotor.parse_model_hint("ollama:qwen3:1.7b") == %{
+               provider: :local_openai,
+               local_kind: :ollama,
+               model: "qwen3:1.7b"
+             }
+
+      assert FastMotor.parse_model_hint("local:qwen") == %{
+               provider: :local_openai,
+               local_kind: :local,
+               model: "qwen"
+             }
+
       assert FastMotor.parse_model_hint("gpt-4.1") == nil
       assert FastMotor.parse_model_hint(nil) == nil
     end

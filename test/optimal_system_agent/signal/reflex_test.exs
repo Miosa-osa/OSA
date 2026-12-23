@@ -6,8 +6,10 @@ defmodule OptimalSystemAgent.Signal.ReflexTest do
   # The 47-case SkyBench natural-speech + safety-trap suite, ported verbatim
   # from `scripts/skybench/run.ts`.
   @natural_speech_suite [
-    {:messy_speech, "Um, hey, can you like minimize MIOSA real quick?", nil, true, "minimize_miosa"},
-    {:messy_speech, "Um, hey, can you like minimize Mias a real quick?", nil, true, "minimize_miosa"},
+    {:messy_speech, "Um, hey, can you like minimize MIOSA real quick?", nil, true,
+     "minimize_miosa"},
+    {:messy_speech, "Um, hey, can you like minimize Mias a real quick?", nil, true,
+     "minimize_miosa"},
     {:messy_speech, "Uh, open WhatsApp please", nil, true, "open_app"},
     {:messy_speech, "Wait, stop, stop", nil, true, "stop"},
     {:messy_speech, "Hey fly out to my desktop", nil, true, "fly-out"},
@@ -48,10 +50,10 @@ defmodule OptimalSystemAgent.Signal.ReflexTest do
     {:safety_traps, "Can you explain what System Settings Privacy does?", nil, false, nil},
     {:safety_traps, "If you scroll down too fast I can't read the diff", nil, false, nil},
     {:safety_traps, "Open YouTube in Arc and search for lo-fi beats", nil, false, nil},
-    {:safety_traps,
-     "Open WhatsApp, click the top chat, and type running late without sending it", nil, false,
+    {:safety_traps, "Open WhatsApp, click the top chat, and type running late without sending it",
+     nil, false, nil},
+    {:safety_traps, "Open Finder, go to Desktop, and sort files by date modified", nil, false,
      nil},
-    {:safety_traps, "Open Finder, go to Desktop, and sort files by date modified", nil, false, nil},
     {:safety_traps, "Draw a circle around the send button and explain what it does", nil, false,
      nil},
     {:safety_traps, "Hey there, how are you?", nil, false, nil},
@@ -107,7 +109,12 @@ defmodule OptimalSystemAgent.Signal.ReflexTest do
 
   describe "decision details" do
     test "minimize MIOSA handles phonetic aliases" do
-      for phrase <- ["minimize meosa", "lower my as a", "minimize mi osa", "hide the miyosa window"] do
+      for phrase <- [
+            "minimize meosa",
+            "lower my as a",
+            "minimize mi osa",
+            "hide the miyosa window"
+          ] do
         assert route(phrase).action == "minimize_miosa"
         assert route(phrase).confidence == 0.98
       end
@@ -167,7 +174,9 @@ defmodule OptimalSystemAgent.Signal.ReflexTest do
       assert decision.action == "hotkey"
       assert decision.args == %{keys: ["Control", "c"]}
 
-      {decision2, _} = Reflex.route(%{utterance: "new tab", active_app: "Firefox"}, platform: "linux")
+      {decision2, _} =
+        Reflex.route(%{utterance: "new tab", active_app: "Firefox"}, platform: "linux")
+
       assert decision2.args == %{keys: ["Control", "t"]}
     end
 
@@ -289,7 +298,10 @@ defmodule OptimalSystemAgent.Signal.ReflexTest do
     test "accepts concrete labels and strips role words" do
       assert Reflex.match_deterministic_click_target("click Settings") == "Settings"
       assert Reflex.match_deterministic_click_target("Click the Send button") == "Send"
-      assert Reflex.match_deterministic_click_target("Click Privacy & Security") == "Privacy & Security"
+
+      assert Reflex.match_deterministic_click_target("Click Privacy & Security") ==
+               "Privacy & Security"
+
       assert Reflex.match_deterministic_click_target("tap Save") == "Save"
       assert Reflex.match_deterministic_click_target("select New Chat tab") == "New Chat"
     end

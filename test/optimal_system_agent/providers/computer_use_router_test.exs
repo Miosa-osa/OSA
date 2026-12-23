@@ -41,7 +41,12 @@ defmodule OptimalSystemAgent.Providers.ComputerUseRouterTest do
   defp with_prior_call(state, name, args \\ %{}) do
     tool_calls = [%{id: "call_1", name: name, arguments: args}]
     messages = Map.get(state, :messages, [])
-    Map.put(state, :messages, messages ++ [%{role: "assistant", content: "", tool_calls: tool_calls}])
+
+    Map.put(
+      state,
+      :messages,
+      messages ++ [%{role: "assistant", content: "", tool_calls: tool_calls}]
+    )
   end
 
   test "iteration 0 stays on the strong model as planner" do
@@ -143,7 +148,9 @@ defmodule OptimalSystemAgent.Providers.ComputerUseRouterTest do
     assert Router.fast_model_for(:deepseek, %{}) == "deepseek-chat"
     assert Router.fast_model_for(:anthropic, %{}) == "claude-haiku-4-5"
     assert Router.fast_model_for(:openai, %{}, fast_model: "custom-fast") == "custom-fast"
-    assert Router.fast_model_for(:openai, %{computer_use_fast_model: "state-fast"}) == "state-fast"
+
+    assert Router.fast_model_for(:openai, %{computer_use_fast_model: "state-fast"}) ==
+             "state-fast"
   end
 
   test "previous_action option overrides message inspection" do
@@ -167,7 +174,13 @@ defmodule OptimalSystemAgent.Providers.ComputerUseRouterTest do
       model: "claude-sonnet-5",
       iteration: 1,
       tools: [%{name: "file_read"}],
-      messages: [%{role: "assistant", content: "", tool_calls: [%{id: "c1", name: "file_read", arguments: %{}}]}]
+      messages: [
+        %{
+          role: "assistant",
+          content: "",
+          tool_calls: [%{id: "c1", name: "file_read", arguments: %{}}]
+        }
+      ]
     }
 
     decision = Router.decide(state)
@@ -186,7 +199,13 @@ defmodule OptimalSystemAgent.Providers.ComputerUseRouterTest do
       model: "claude-sonnet-5",
       iteration: 1,
       tools: [%{name: "file_read"}],
-      messages: [%{role: "assistant", content: "", tool_calls: [%{id: "c1", name: "file_read", arguments: %{}}]}]
+      messages: [
+        %{
+          role: "assistant",
+          content: "",
+          tool_calls: [%{id: "c1", name: "file_read", arguments: %{}}]
+        }
+      ]
     }
 
     decision = Router.decide(state)

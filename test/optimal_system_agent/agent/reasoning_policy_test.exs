@@ -44,7 +44,9 @@ defmodule OptimalSystemAgent.Agent.ReasoningPolicyTest do
     end
 
     test "strip_recent_context removes nested wrappers" do
-      raw = "a <sky_recent_context>x <sky_recent_context>y</sky_recent_context> z</sky_recent_context> b"
+      raw =
+        "a <sky_recent_context>x <sky_recent_context>y</sky_recent_context> z</sky_recent_context> b"
+
       assert String.trim(ReasoningPolicy.strip_recent_context(raw)) == "a  b"
       assert ReasoningPolicy.strip_recent_context(nil) == ""
     end

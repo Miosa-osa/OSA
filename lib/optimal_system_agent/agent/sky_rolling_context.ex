@@ -154,8 +154,14 @@ defmodule OptimalSystemAgent.Agent.SkyRollingContext do
     kind = get_field(item, :kind)
 
     cond do
-      kind in [:user_message, :agent_message, :reasoning, "user_message", "agent_message",
-               "reasoning"] ->
+      kind in [
+        :user_message,
+        :agent_message,
+        :reasoning,
+        "user_message",
+        "agent_message",
+        "reasoning"
+      ] ->
         text = get_field(item, :text) || ""
         String.length(to_string(text))
 
@@ -460,6 +466,7 @@ defmodule OptimalSystemAgent.Agent.SkyRollingContext do
         max(80, div(body_budget - max(0, n - 1), max(n, 1)))
 
       capped = Enum.map(recent, &truncate_line(&1, per_entry_cap))
+
       fill_recent(Enum.reverse(capped), body_budget, [], 0)
       |> Enum.reverse()
     end
