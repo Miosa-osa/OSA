@@ -18,12 +18,21 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Prompt do
     so they work even when the active model cannot receive images.
 
     REQUIRED OPERATING LOOP for multi-step work:
-      1. Call `get_tree` (or filtered `snapshot`) before acting.
+      0. For a goal with more than two steps, first call `task_write` (add_multiple) with a
+         short checklist, then work through it. Mark each item in progress when you start it and
+         complete it only after you saw it done. Do not end the turn while an item is open.
+         Stop and ask ONE specific question only at a real wall: a sign-in or code only the user
+         has (password, 2FA, SMS), a captcha, a payment, or an irreversible step needing consent.
+      1. Call `get_tree` (or `find` when you know the text) before acting.
       2. Prefer `target: "eN"` over coordinates. A target action is re-resolved and checked for
          staleness before the native accessibility action runs.
       3. After every action, call `get_tree` again to verify the expected state change.
       4. Use `screenshot` only when the accessibility tree is missing, sparse, or the app uses a
          canvas/custom-rendered surface. Never claim to see a screenshot that was not delivered.
+      5. Batch independent steps with `act` and wait with `wait_for`/`settle` instead of sleeping.
+      6. Never tell the user to click, type, copy or paste something your own tools can do, and
+         never say you cannot do what your tools can do. If a repeated action produces the same
+         result twice, stop and change approach instead of repeating it.
 
     CROSS-APPLICATION SAFETY:
       - Identify the target with `list_windows` or `list_tabs` before acting. Never substitute the

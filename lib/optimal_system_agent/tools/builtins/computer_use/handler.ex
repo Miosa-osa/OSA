@@ -171,6 +171,19 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Handler do
   defp validate_action_params("left_click_drag", params), do: validate_required_coords(params)
   defp validate_action_params("cursor_position", _params), do: :ok
 
+  defp validate_action_params("find", params) do
+    cond do
+      not is_binary(params["text"]) or String.trim(params["text"]) == "" ->
+        {:error, "find requires a non-empty text query"}
+
+      params["limit"] != nil and not valid_timeout?(params["limit"], 1, 20) ->
+        {:error, "limit must be between 1 and 20"}
+
+      true ->
+        :ok
+    end
+  end
+
   defp validate_action_params("act", %{"steps" => steps}) when is_list(steps) and steps != [] do
     valid = Constants.valid_actions() |> Enum.map(&to_string/1)
 
@@ -248,19 +261,6 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Handler do
   defp valid_timeout?(nil, _min, _max), do: true
   defp valid_timeout?(v, min, max) when is_number(v), do: v >= min and v <= max
   defp valid_timeout?(_, _min, _max), do: false
-
-  defp validate_action_params("find", params) do
-    cond do
-      not is_binary(params["text"]) or String.trim(params["text"]) == "" ->
-        {:error, "find requires a non-empty text query"}
-
-      params["limit"] != nil and not valid_timeout?(params["limit"], 1, 20) ->
-        {:error, "limit must be between 1 and 20"}
-
-      true ->
-        :ok
-    end
-  end
 
   defp validate_region(%{"x" => x, "y" => y, "width" => w, "height" => h})
        when is_integer(x) and is_integer(y) and is_integer(w) and is_integer(h) and

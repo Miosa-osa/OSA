@@ -36,6 +36,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.ServerBatchWaitTest do
 
     def double_click(_x, _y), do: :ok
     def type_text("boom"), do: {:error, "type failed"}
+    def type_text("timeout"), do: {:error, "command timed out"}
     def type_text(_text), do: :ok
     def key_press(_combo), do: :ok
     def scroll(_dir, _amount), do: :ok
@@ -274,6 +275,42 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.ServerBatchWaitTest do
         Server.execute(pid, "settle", %{"quiet_ms" => 80, "poll_ms" => 25, "timeout_ms" => 1_000})
 
       assert text =~ "Settled after"
+    end
+  end
+
+  describe "guard rails" do
+    test "repeating the same action reflects at 2 and halts at 4" do
+      pid = start_server([@tree_a])
+
+      {:ok, _} = Server.execute(pid, "click", %{"x" => 5, "y" => 5})
+      {:ok, second} = Server.execute(pid, "click", %{"x" => 5, "y" => 5})
+      assert second =~ "Trajectory reflection"
+
+      {:ok, _} = Server.execute(pid, "click", %{"x" => 5, "y" => 5})
+
+      assert {:error, "DOOM_LOOP_HALTED: " <> _} =
+               Server.execute(pid, "click", %{"x" => 5, "y" => 5})
+    end
+
+    test "an uncertain mutating failure requires an observation before the next mutation" do
+      pid = start_server([@tree_a])
+
+      assert {:error, "command timed out"} = Server.execute(pid, "type", %{"text" => "timeout"})
+
+      assert {:error, "UNCERTAIN_ACTION_REQUIRES_OBSERVE: " <> _} =
+               Server.execute(pid, "click", %{"x" => 5, "y" => 5})
+
+      # a perception action clears the flag
+      assert {:ok, _} = Server.execute(pid, "get_tree", %{})
+      assert {:ok, _} = Server.execute(pid, "click", %{"x" => 5, "y" => 5})
+    end
+
+    test "read-only actions never trigger the doom-loop guard" do
+      pid = start_server([@tree_a])
+
+      for _ <- 1..5 do
+        assert {:ok, _} = Server.execute(pid, "get_tree", %{"force_refresh" => true})
+      end
     end
   end
 

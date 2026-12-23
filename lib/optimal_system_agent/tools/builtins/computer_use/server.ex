@@ -28,8 +28,21 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
     # Model-space (returned screenshot) pixels -> OS logical points. Set by the
     # screenshot action after normalization; 1.0 when no screenshot was taken
     # or the adapter has no display metadata.
-    coord_scale: %{x: 1.0, y: 1.0}
+    coord_scale: %{x: 1.0, y: 1.0},
+    # Guard rails: recent {action, args_hash, result_hash} tuples for doom-loop
+    # detection, and a flag set when a mutating action ended with an uncertain
+    # error (timeout/unavailable) that forces an observation before the next
+    # mutation.
+    action_history: [],
+    needs_observe: false
   ]
+
+  @read_only_actions ~w(screenshot get_tree snapshot list_apps list_windows
+                        list_surfaces list_tabs cursor cursor_position
+                        clipboard_get wait wait_for settle find)
+
+  @doom_reflect_at 2
+  @doom_halt_at 4
 
   # ── Public API ──────────────────────────────────────────────────────
 
@@ -82,14 +95,24 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
   @impl true
   def handle_call({:execute, action, params}, _from, state) do
     state = reset_idle_timer(state)
+    action = to_string(action)
 
-    case policy_gate(action, params, state) do
-      :ok ->
-        {result, state} = dispatch(action, params, state)
-        {:reply, result, state}
+    if mutating?(action) and state.needs_observe do
+      {:reply,
+       {:error,
+        "UNCERTAIN_ACTION_REQUIRES_OBSERVE: the previous mutating action ended with an " <>
+          "uncertain error (timeout/unavailable). Call screenshot, get_tree, or find to " <>
+          "observe the screen before acting again."}, state}
+    else
+      case policy_gate(action, params, state) do
+        :ok ->
+          {result, state} = dispatch(action, params, state)
+          {result, state} = post_action_guards(action, params, result, state)
+          {:reply, result, state}
 
-      {:error, reason} ->
-        {:reply, {:error, reason}, state}
+        {:error, reason} ->
+          {:reply, {:error, reason}, state}
+      end
     end
   end
 
@@ -861,6 +884,59 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
         {{:error, "settle failed: #{reason}"}, state}
     end
   end
+
+  # ── Guard rails ─────────────────────────────────────────────────────
+
+  defp mutating?(action), do: action not in @read_only_actions
+
+  # Track repeated identical calls (doom loop) and uncertain failures.
+  defp post_action_guards(action, params, result, state) do
+    if mutating?(action) do
+      args_hash = :erlang.phash2(Map.drop(params, ["confirmed"]))
+      result_hash = :erlang.phash2(result_class(result))
+      entry = {action, args_hash, result_hash}
+      history = Enum.take([entry | state.action_history], @doom_halt_at)
+      repeat_count = Enum.take_while(history, &(&1 == entry)) |> length()
+      needs_observe = state.needs_observe or uncertain_result?(result)
+
+      cond do
+        repeat_count >= @doom_halt_at ->
+          {{:error,
+            "DOOM_LOOP_HALTED: #{action} repeated #{repeat_count} times with the same arguments " <>
+              "and the same result. Stop and observe the screen or try a different approach."},
+           %{state | action_history: [], needs_observe: true}}
+
+        repeat_count >= @doom_reflect_at and match?({:ok, _}, result) ->
+          {prepend_reflection(result),
+           %{state | action_history: history, needs_observe: needs_observe}}
+
+        true ->
+          {result, %{state | action_history: history, needs_observe: needs_observe}}
+      end
+    else
+      # A perception action clears the uncertain-action flag and the loop history.
+      {result, %{state | needs_observe: false, action_history: []}}
+    end
+  end
+
+  defp result_class({:ok, {:image, _}}), do: :image
+  defp result_class({:ok, msg}) when is_binary(msg), do: {:ok, msg}
+  defp result_class(other), do: other
+
+  defp uncertain_result?({:error, reason}) when is_binary(reason) do
+    Regex.match?(~r/timeout|timed out|timed_out|unavailable|no response/i, reason)
+  end
+
+  defp uncertain_result?(_), do: false
+
+  defp prepend_reflection({:ok, msg}) when is_binary(msg) do
+    {:ok,
+     "<system-reminder>Trajectory reflection: the last action was repeated with the same " <>
+       "result. Look at the current screen before repeating; try a different target or " <>
+       "approach.</system-reminder>\n" <> msg}
+  end
+
+  defp prepend_reflection(result), do: result
 
   # ── Policy gate ─────────────────────────────────────────────────────
 
