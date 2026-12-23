@@ -272,8 +272,10 @@ defmodule OptimalSystemAgent.Providers.Anthropic do
     cache_scope = CacheAttribution.scope(opts)
 
     headers = build_headers(auth, thinking, model)
-    # Extended thinking can take 300+ s before producing the first token
-    timeout = if thinking, do: 600_000, else: 120_000
+    # Extended thinking can take 300+ s before producing the first token.
+    # Interactive/fast turns pass a tighter `:receive_timeout` (60 s) from
+    # LLMClient; an explicit option always wins.
+    timeout = Keyword.get(opts, :receive_timeout) || if(thinking, do: 600_000, else: 120_000)
 
     try do
       case Req.post(

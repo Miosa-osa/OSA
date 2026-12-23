@@ -46,6 +46,16 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
   # an explicit per-request `:idle_timeout` still wins.
   @cloud_reasoning_idle_timeout_ms 120_000
 
+  # Interactive/fast turns (SP-7): a `:fast`-effort turn (interactive chat or a
+  # tool-loop continuation) is a short request. Waiting 5 minutes on a silent
+  # socket makes the UI feel wedged; 60 s of true silence is already conclusive
+  # on a fast model. Long-running agents at higher effort keep the 5-minute
+  # default. Explicit per-request `:idle_timeout` still wins.
+  @interactive_idle_timeout_ms 60_000
+
+  # Same idea for the provider HTTP receive timeout on interactive turns.
+  @interactive_receive_timeout_ms 60_000
+
   defp idle_timeout_ms do
     Application.get_env(
       :optimal_system_agent,
@@ -54,22 +64,72 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
     )
   end
 
+  defp interactive_idle_timeout_ms do
+    Application.get_env(
+      :optimal_system_agent,
+      :llm_stream_interactive_idle_timeout_ms,
+      @interactive_idle_timeout_ms
+    )
+  end
+
+  @doc """
+  True when this request runs under the interactive/fast profile: the current
+  effort is `:fast` (see `Agent.Effort`), or the caller opted in explicitly via
+  `:retry_profile => :interactive`, `:interactive? => true`, or `:effort => :fast`.
+  """
+  @spec interactive_request?(keyword()) :: boolean()
+  def interactive_request?(opts) when is_list(opts) do
+    Keyword.get(opts, :retry_profile) == :interactive or
+      Keyword.get(opts, :interactive?, false) == true or
+      Keyword.get(opts, :effort) in [:fast, "fast"] or
+      OptimalSystemAgent.Agent.Effort.fast_mode?()
+  end
+
+  def interactive_request?(_), do: false
+
+  # Tag the request with its retry profile + receive timeout so the provider
+  # layer (`Resilience`, `Anthropic`, `OpenAICompat`, `Ollama`) agrees with the
+  # idle watchdog about how patient this turn should be.
+  @doc false
+  def maybe_put_request_profile(opts) do
+    if interactive_request?(opts) do
+      opts
+      |> Keyword.put_new(:retry_profile, :interactive)
+      |> Keyword.put_new(:receive_timeout, interactive_receive_timeout_ms())
+    else
+      opts
+    end
+  end
+
+  defp interactive_receive_timeout_ms do
+    case Application.get_env(:optimal_system_agent, :llm_interactive_receive_timeout_ms) do
+      n when is_integer(n) and n > 0 -> n
+      _ -> @interactive_receive_timeout_ms
+    end
+  end
+
   # The idle window for THIS request. An explicit per-request `:idle_timeout`
   # always wins; otherwise a cloud reasoning model (detected by the same
   # `:cloud`/`-cloud` tag convention `Registry.provider_for_model/1` uses) gets
   # the tighter `@cloud_reasoning_idle_timeout_ms`, floored against any lower
-  # configured default. Every other request keeps the configured default.
-  defp request_idle_timeout_ms(opts, model) do
+  # configured default. Interactive/fast turns get floored at
+  # `@interactive_idle_timeout_ms` (60 s). Every other request keeps the
+  # configured default.
+  @doc false
+  def request_idle_timeout_ms(opts, model) do
     case Keyword.fetch(opts, :idle_timeout) do
       {:ok, explicit} ->
         explicit
 
       :error ->
-        if OptimalSystemAgent.Providers.OllamaCloud.cloud_tag?(model) do
-          min(idle_timeout_ms(), @cloud_reasoning_idle_timeout_ms)
-        else
-          idle_timeout_ms()
-        end
+        base =
+          if OptimalSystemAgent.Providers.OllamaCloud.cloud_tag?(model) do
+            min(idle_timeout_ms(), @cloud_reasoning_idle_timeout_ms)
+          else
+            idle_timeout_ms()
+          end
+
+        if interactive_request?(opts), do: min(base, interactive_idle_timeout_ms()), else: base
     end
   end
 
@@ -622,6 +682,7 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
     # `prompt_cache_key` sent to the server. Stable for the whole thread —
     # never regenerated per request.
     opts = maybe_put_session(opts, Map.get(state, :session_id))
+    opts = maybe_put_request_profile(opts)
     opts = OptimalSystemAgent.Agent.SubagentCloudPolicy.request_opts(opts, state)
 
     # TEMP measurement instrumentation (OSA_CONTEXT_TRACE=1). No-op when unset.
@@ -1092,6 +1153,7 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
     opts = if model, do: Keyword.put(opts, :model, model), else: opts
     opts = maybe_put_service_tier(opts, state)
     opts = maybe_put_session(opts, session_id)
+    opts = maybe_put_request_profile(opts)
     opts = OptimalSystemAgent.Agent.SubagentCloudPolicy.request_opts(opts, state)
 
     # TEMP measurement instrumentation (OSA_CONTEXT_TRACE=1). No-op when unset.

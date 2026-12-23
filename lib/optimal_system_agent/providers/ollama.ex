@@ -266,7 +266,7 @@ defmodule OptimalSystemAgent.Providers.Ollama do
     req_opts =
       [
         json: body,
-        receive_timeout: receive_timeout_ms(),
+        receive_timeout: receive_timeout_ms(opts),
         pool_timeout: 60_000,
         retry: false
       ] ++ auth_headers()
@@ -760,7 +760,7 @@ defmodule OptimalSystemAgent.Providers.Ollama do
     req_opts =
       [
         json: body,
-        receive_timeout: receive_timeout_ms(),
+        receive_timeout: receive_timeout_ms(opts),
         into: fn {:data, data}, {req, resp} ->
           bump_heartbeat(heartbeat)
           acc = Process.get(stream_key)
@@ -1893,16 +1893,24 @@ defmodule OptimalSystemAgent.Providers.Ollama do
   #
   # Override with OLLAMA_TIMEOUT_MS (falls back to the default if unparseable).
   @default_receive_timeout_ms 300_000
-  defp receive_timeout_ms do
-    case System.get_env("OLLAMA_TIMEOUT_MS") do
-      v when is_binary(v) ->
-        case Integer.parse(String.trim(v)) do
-          {ms, _} when ms > 0 -> ms
-          _ -> @default_receive_timeout_ms
-        end
+  defp receive_timeout_ms(opts \\ []) do
+    # An explicit per-request timeout (interactive/fast turns pass 60 s from
+    # LLMClient) wins over the env/default.
+    case Keyword.get(opts, :receive_timeout) do
+      ms when is_integer(ms) and ms > 0 ->
+        ms
 
       _ ->
-        @default_receive_timeout_ms
+        case System.get_env("OLLAMA_TIMEOUT_MS") do
+          v when is_binary(v) ->
+            case Integer.parse(String.trim(v)) do
+              {ms, _} when ms > 0 -> ms
+              _ -> @default_receive_timeout_ms
+            end
+
+          _ ->
+            @default_receive_timeout_ms
+        end
     end
   end
 
