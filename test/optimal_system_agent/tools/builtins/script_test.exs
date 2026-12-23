@@ -313,8 +313,9 @@ defmodule OptimalSystemAgent.Tools.Builtins.ScriptTest do
       catalog = Runner.default_catalog()
       names = Enum.map(catalog, & &1.name)
       refute "script" in names
-      assert "computer_use" in names
       assert "file_read" in names
+      assert "exec_command" in names
+      assert "apply_patch" in names
     end
   end
 end
