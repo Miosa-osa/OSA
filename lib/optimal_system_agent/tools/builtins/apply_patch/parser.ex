@@ -628,7 +628,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.ApplyPatch.Parser do
         |> Map.put(:current_path, nil)
         |> Map.put(:current_op, nil)
         |> emit(%{
-          event: :end,
+          event: :preview_end,
           files: stream.files,
           added: stream.added,
           removed: stream.removed

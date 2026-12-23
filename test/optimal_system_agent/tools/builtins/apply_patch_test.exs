@@ -245,8 +245,8 @@ defmodule OptimalSystemAgent.Tools.Builtins.ApplyPatchTest do
                {"+", "new"}
              ]
 
-      assert %{event: :end, files: 2, added: 2, removed: 1} =
-               Enum.find(events, &(&1.event == :end))
+      assert %{event: :preview_end, files: 2, added: 2, removed: 1} =
+               Enum.find(events, &(&1.event == :preview_end))
     end
 
     test "push_delta handles chunks split mid-line and emits context/move/eof events" do
@@ -266,7 +266,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.ApplyPatchTest do
       assert Enum.any?(events, &(&1.event == :context and &1.anchor == "anchor"))
       assert Enum.any?(events, &(&1.event == :eof))
       assert Enum.any?(events, &(&1.event == :line and &1.text == "TWO"))
-      assert Enum.any?(events, &(&1.event == :end))
+      assert Enum.any?(events, &(&1.event == :preview_end))
     end
 
     test "throttles line events to the configured interval and flushes at end" do
@@ -285,7 +285,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.ApplyPatchTest do
       assert_received {:event, %{event: :line, text: "one"}}
       # second line was throttled until finish flushed it
       assert_received {:event, %{event: :line, text: "two"}}
-      assert_received {:event, %{event: :end}}
+      assert_received {:event, %{event: :preview_end}}
     end
 
     test "finish_stream reports missing End Patch" do
@@ -336,7 +336,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.ApplyPatchTest do
       assert meta.stats == %{files: 3, added: 4, removed: 2}
       assert meta.files == ["a.txt", "sub/new.txt", "old.txt"]
       assert meta.diff =~ "*** Update File: a.txt"
-      assert Enum.any?(meta.events, &(&1.event == :end))
+      assert Enum.any?(meta.events, &(&1.event == :preview_end))
     end
 
     test "deletes a file", %{dir: dir, ctx: ctx} do
@@ -407,7 +407,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.ApplyPatchTest do
       assert_received {:emit, :apply_patch_preview,
                        %{event: :hunk_start, op: "update", path: "a.txt"}}
 
-      assert_received {:emit, :apply_patch_preview, %{event: :end, files: 1}}
+      assert_received {:emit, :apply_patch_preview, %{event: :preview_end, files: 1}}
     end
 
     test "supports the input alias and relative path resolution", %{dir: dir, ctx: ctx} do
