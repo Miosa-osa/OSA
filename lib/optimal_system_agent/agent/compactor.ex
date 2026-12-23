@@ -359,51 +359,78 @@ defmodule OptimalSystemAgent.Agent.Compactor do
   @impl OptimalSystemAgent.Agent.ContextEngine
   def estimate_tokens(messages) when is_list(messages) do
     Enum.reduce(messages, 0, fn msg, acc ->
-      content_tokens = estimate_content_tokens(Map.get(msg, :content) || Map.get(msg, "content"))
-
-      tool_call_tokens =
-        case Map.get(msg, :tool_calls) || Map.get(msg, "tool_calls") do
-          nil ->
-            0
-
-          [] ->
-            0
-
-          calls when is_list(calls) ->
-            Enum.reduce(calls, 0, fn
-              tc, tc_acc when is_map(tc) ->
-                name_tokens =
-                  estimate_tokens(safe_to_string(Map.get(tc, :name) || Map.get(tc, "name", "")))
-
-                arg_tokens =
-                  estimate_tokens(
-                    safe_to_string(Map.get(tc, :arguments) || Map.get(tc, "arguments", ""))
-                  )
-
-                tc_acc + name_tokens + arg_tokens + 4
-
-              _, tc_acc ->
-                tc_acc
-            end)
-
-          _ ->
-            0
-        end
-
-      # Per-message overhead (role label, delimiters)
-      acc + content_tokens + tool_call_tokens + reasoning_tokens(msg) + 4
+      acc + estimate_message_tokens(msg)
     end)
   end
 
   def estimate_tokens(nil), do: 0
 
   def estimate_tokens(text) when is_binary(text) do
-    if text == "", do: 0, else: estimate_tokens_heuristic(text)
+    if text == "", do: 0, else: OptimalSystemAgent.Utils.Tokens.estimate_cached(text)
   end
 
+  # One message's token count, memoised by a hash of the whole message.
+  #
+  # History is append-only: every message except the newest was measured on
+  # the previous iteration, so a cache hit turns the per-iteration estimate
+  # from a regex pass over the whole transcript into one hash per message.
+  # A miss computes exactly the same arithmetic as before — the cached value
+  # is indistinguishable from the uncached one.
   @doc false
-  defp estimate_tokens_heuristic(text),
-    do: OptimalSystemAgent.Utils.Tokens.estimate(text)
+  @spec estimate_message_tokens(map()) :: non_neg_integer()
+  def estimate_message_tokens(msg) do
+    key = OptimalSystemAgent.Utils.Tokens.message_cache_key(msg)
+
+    case OptimalSystemAgent.Utils.Tokens.cache_get(key) do
+      {:ok, tokens} ->
+        tokens
+
+      :miss ->
+        tokens = compute_message_tokens(msg)
+        OptimalSystemAgent.Utils.Tokens.cache_put(key, tokens)
+        tokens
+    end
+  end
+
+  defp compute_message_tokens(msg) do
+    content_tokens = estimate_content_tokens(Map.get(msg, :content) || Map.get(msg, "content"))
+
+    tool_call_tokens =
+      case Map.get(msg, :tool_calls) || Map.get(msg, "tool_calls") do
+        nil ->
+          0
+
+        [] ->
+          0
+
+        calls when is_list(calls) ->
+          Enum.reduce(calls, 0, fn
+            tc, tc_acc when is_map(tc) ->
+              name_tokens =
+                estimate_tokens(safe_to_string(Map.get(tc, :name) || Map.get(tc, "name", "")))
+
+              arg_tokens =
+                estimate_tokens(
+                  safe_to_string(Map.get(tc, :arguments) || Map.get(tc, "arguments", ""))
+                )
+
+              tc_acc + name_tokens + arg_tokens + 4
+
+            _, tc_acc ->
+              tc_acc
+          end)
+
+        _ ->
+          0
+      end
+
+    # Per-message overhead (role label, delimiters)
+    content_tokens + tool_call_tokens + reasoning_tokens(msg) + 4
+  end
+
+  @doc "Clear the token-estimate cache (test/maintenance seam)."
+  @spec clear_token_cache() :: :ok
+  def clear_token_cache, do: OptimalSystemAgent.Utils.Tokens.clear_cache()
 
   @doc """
   Token estimate for one message's `content`, which may be a plain string or a
