@@ -2002,7 +2002,6 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
   # fires if the key is stripped. Raise per-deployment via
   # OSA_TOOL_OUTPUT_MAX_CHARS (runtime.exs). Named "chars" for operators — for
   # the mostly-ASCII tool output this bounds, chars ≈ bytes.
-  @default_tool_output_cap 16_384
   @doc false
   @spec tool_output_cap() :: pos_integer()
   def tool_output_cap do

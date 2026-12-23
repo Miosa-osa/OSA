@@ -392,7 +392,7 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
   # PubSub bridge the TUI reads. Factored out of the `:text_delta` callback arm
   # so the arm can skip it when the stateful mojibake repair held the whole
   # delta back as an incomplete sequence.
-  defp emit_text_delta(text, session_id, message_id, heartbeat, coalescer \\ nil) do
+  defp emit_text_delta(text, session_id, message_id, heartbeat, coalescer) do
     _ = heartbeat
 
     # One-way door: this byte is about to be on the user's screen. Past this

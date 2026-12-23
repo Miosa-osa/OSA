@@ -1573,12 +1573,6 @@ defmodule OptimalSystemAgent.Harness.Bench.Suite do
     {ok, "refs=#{map_size(refs)} matches=#{length(matches)} diff=#{inspect(diff)}"}
   end
 
-  # System.cmd has no stdin option; pipe through printf with the text as an
-  # argv (no shell interpolation of the payload).
-  defp pbcopy(text) do
-    System.cmd("sh", ["-c", "printf %s \"$1\" | pbcopy", "sh", text], stderr_to_stdout: true)
-  end
-
   defp live_task("clipboard-unicode-roundtrip") do
     if not match?({:unix, :darwin}, :os.type()) do
       {false, "requires macOS"}
@@ -1681,6 +1675,12 @@ defmodule OptimalSystemAgent.Harness.Bench.Suite do
         end
       end
     end
+  end
+
+  # System.cmd has no stdin option; pipe through printf with the text as an
+  # argv (no shell interpolation of the payload).
+  defp pbcopy(text) do
+    System.cmd("sh", ["-c", "printf %s \"$1\" | pbcopy", "sh", text], stderr_to_stdout: true)
   end
 
   # ── Unified runner and baseline ───────────────────────────────────────

@@ -177,7 +177,10 @@ defmodule OptimalSystemAgent.Telemetry.ComputerUseTrace do
   end
 
   def sanitize(value) when is_list(value), do: Enum.map(value, &sanitize/1)
-  def sanitize(value) when is_atom(value) and value not in [nil, true, false], do: to_string(value)
+
+  def sanitize(value) when is_atom(value) and value not in [nil, true, false],
+    do: to_string(value)
+
   def sanitize(value), do: value
 
   defp text_key?(key) do
@@ -259,8 +262,13 @@ defmodule OptimalSystemAgent.Telemetry.ComputerUseTrace do
   def latency_values_by_stage(events) when is_list(events) do
     Enum.reduce(events, %{}, fn event, acc ->
       with %{} = data <- Map.get(event, "data") || Map.get(event, :data),
-           stage when is_binary(stage) <- normalize_stage(Map.get(data, "stage") || Map.get(data, :stage) || event_stage(event)),
-           ms when is_number(ms) <- Map.get(data, "ms") || Map.get(data, "duration_ms") || Map.get(data, "latency_ms") || Map.get(data, :ms) do
+           stage when is_binary(stage) <-
+             normalize_stage(
+               Map.get(data, "stage") || Map.get(data, :stage) || event_stage(event)
+             ),
+           ms when is_number(ms) <-
+             Map.get(data, "ms") || Map.get(data, "duration_ms") || Map.get(data, "latency_ms") ||
+               Map.get(data, :ms) do
         Map.update(acc, stage, [ms * 1.0], &[ms * 1.0 | &1])
       else
         _ -> acc

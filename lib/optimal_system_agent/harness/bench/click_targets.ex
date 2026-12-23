@@ -7,9 +7,9 @@ defmodule OptimalSystemAgent.Harness.Bench.ReflexRouter.ClickTargets do
   alias OptimalSystemAgent.Harness.Bench.ReflexRouter
 
   @click_utterance_re Regex.compile!(
-                         "^(?:please\\s+)?(?:click|press|tap|hit|select)\\s+(?:on\\s+)?(.+?)(?:\\s+please)?[.!?]?$",
-                         "iu"
-                       )
+                        "^(?:please\\s+)?(?:click|press|tap|hit|select)\\s+(?:on\\s+)?(.+?)(?:\\s+please)?[.!?]?$",
+                        "iu"
+                      )
 
   @click_leading_non_literal_re Regex.compile!(
                                   "^(?:this|that|these|those|my|your|his|her|its|our|their|some|any|a|an|another|other)\\b",
@@ -17,9 +17,9 @@ defmodule OptimalSystemAgent.Harness.Bench.ReflexRouter.ClickTargets do
                                 )
 
   @click_spatial_prep_re Regex.compile!(
-                            "\\b(?:next\\s+to|on\\s+the|in\\s+the|at\\s+the|to\\s+the|of\\s+the|by\\s+the|near|beside|above|below|under|underneath|behind|between|around|over\\s+here|over\\s+there)\\b",
-                            "iu"
-                          )
+                           "\\b(?:next\\s+to|on\\s+the|in\\s+the|at\\s+the|to\\s+the|of\\s+the|by\\s+the|near|beside|above|below|under|underneath|behind|between|around|over\\s+here|over\\s+there)\\b",
+                           "iu"
+                         )
 
   @deictic_words MapSet.new(~w(
     it this that them those these here there one ones something anything

@@ -40,7 +40,8 @@ defmodule OptimalSystemAgent.Harness.Journal do
 
             line ->
               case Jason.decode(line) do
-                {:ok, %{"cursor" => %{"epoch" => e, "seq" => s}}} when is_integer(e) and is_integer(s) ->
+                {:ok, %{"cursor" => %{"epoch" => e, "seq" => s}}}
+                when is_integer(e) and is_integer(s) ->
                   {e, s}
 
                 _ ->

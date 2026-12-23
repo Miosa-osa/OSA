@@ -45,11 +45,11 @@ defmodule OptimalSystemAgent.Harness.Bench.AxGrounding do
                  )
 
   @visual_modifiers MapSet.new(
-                     String.split(
-                       "blue red green yellow orange purple pink black white gray grey dark light bright big large small little tiny huge wide narrow tall short round square left right top bottom upper lower middle center first second third fourth fifth last next previous prev above below under near beside nearby corner side",
-                       " "
-                     )
-                   )
+                      String.split(
+                        "blue red green yellow orange purple pink black white gray grey dark light bright big large small little tiny huge wide narrow tall short round square left right top bottom upper lower middle center first second third fourth fifth last next previous prev above below under near beside nearby corner side",
+                        " "
+                      )
+                    )
 
   @strip_visual_prefix MapSet.new(
                          String.split(
@@ -84,114 +84,116 @@ defmodule OptimalSystemAgent.Harness.Bench.AxGrounding do
                       "iu"
                     )
 
-  @glyph_aliases Map.new(
-                   [
-                     {"+", "plus"},
-                     {"×", "close x"},
-                     {"✕", "close x"},
-                     {"✖", "close x"},
-                     {"←", "back arrow"},
-                     {"‹", "back arrow"},
-                     {"❮", "back arrow"},
-                     {"→", "forward"},
-                     {"›", "forward"},
-                     {"❯", "forward"},
-                     {"↻", "reload"},
-                     {"⟳", "reload"},
-                     {"↺", "reload"},
-                     {"⚙", "gear"},
-                     {"⚙️", "gear"},
-                     {"🔍", "magnifying glass"},
-                     {"🔎", "magnifying glass"},
-                     {"🗑", "trash"},
-                     {"🗑️", "trash"},
-                     {"⋯", "three dots"},
-                     {"⋮", "three dots"},
-                     {"...", "three dots"},
-                     {"✈", "paper plane"},
-                     {"➤", "paper plane"},
-                     {"↓", "download"},
-                     {"⬇", "download"},
-                     {"★", "star"},
-                     {"☆", "star"},
-                     {"🔔", "bell"}
-                   ]
-                 )
+  @glyph_aliases Map.new([
+                   {"+", "plus"},
+                   {"×", "close x"},
+                   {"✕", "close x"},
+                   {"✖", "close x"},
+                   {"←", "back arrow"},
+                   {"‹", "back arrow"},
+                   {"❮", "back arrow"},
+                   {"→", "forward"},
+                   {"›", "forward"},
+                   {"❯", "forward"},
+                   {"↻", "reload"},
+                   {"⟳", "reload"},
+                   {"↺", "reload"},
+                   {"⚙", "gear"},
+                   {"⚙️", "gear"},
+                   {"🔍", "magnifying glass"},
+                   {"🔎", "magnifying glass"},
+                   {"🗑", "trash"},
+                   {"🗑️", "trash"},
+                   {"⋯", "three dots"},
+                   {"⋮", "three dots"},
+                   {"...", "three dots"},
+                   {"✈", "paper plane"},
+                   {"➤", "paper plane"},
+                   {"↓", "download"},
+                   {"⬇", "download"},
+                   {"★", "star"},
+                   {"☆", "star"},
+                   {"🔔", "bell"}
+                 ])
 
   @concepts [
-    {"send-reply",
-     "send|send it|submit|submit it|reply|reply to it|deliver|dispatch|send message|send reply|send email|paper plane|paper airplane|airplane",
-     "send|submit|reply|deliver|send now|send message|send email|submit form|paper plane|paper airplane"},
-    {"publish-post",
-     "publish|publish it|post|post it|post reply|post comment|go live|ship it",
-     "publish|post|go live|publish now|post comment|post reply"},
-    {"notifications",
-     "alerts|my alerts|alert|bell|notifications|my notifications|notifs|inbox alerts|updates|activity|pings|mentions",
-     "notifications|notification|alerts|activity|bell|inbox|updates|mentions"},
-    {"settings",
-     "gear|cog|cogwheel|wrench|prefs|pref|preferences|settings|system settings|system preferences|config|configure|configuration|options|setup|control panel",
-     "settings|preferences|options|configuration|configure|account settings|app settings|general settings|gear|cog|prefs"},
-    {"search",
-     "find|look up|lookup|search|magnifying glass|magnifier|loupe|query|filter|locate",
-     "search|find|filter|lookup|search bar|search field|quick find|find in page|magnifying glass|magnifier"},
-    {"close-dismiss",
-     "dismiss|dismiss it|shut|shut it|close|close it|close x|x|cross|exit|cancel|cancel it|abort|nevermind|never mind|back out|close window|close dialog|close modal|get rid of",
-     "close|cancel|dismiss|exit|no thanks|not now|hide|close window|close dialog|close tab|close x|x|cross"},
-    {"create-add",
-     "add new|plus|plus sign|new|create|create new|add|compose|make new|start new|write new|draft",
-     "new|create|add|compose|plus|new item|new file|new note|new message|new chat|new tab|new document|new project|new folder|create new|add item"},
-    {"share",
-     "copy link|copy url|share|share it|share link|invite|send link|export link|collaborate|upload arrow",
-     "share|copy link|copy url|invite|share link|collaborate"},
-    {"delete-trash",
-     "trash|trash it|trash can|trashcan|bin|recycle bin|garbage|delete|delete it|remove|remove it|erase|discard|throw away|toss|wipe",
-     "delete|remove|trash|bin|move to trash|discard|erase|delete item|delete account|delete project|empty trash"},
-    {"save", "save|save it|save changes|keep|keep changes|floppy|apply|confirm",
-     "save|save changes|apply|keep|save as|confirm|ok"},
-    {"edit", "edit|edit it|pencil|modify|rename", "edit|rename|modify|pencil"},
-    {"refresh",
-     "refresh|refresh it|reload|reload page|reload this page|sync|sync now|retry|try again|circular arrow",
-     "refresh|reload|sync|retry|try again|reload page|reload this page"},
-    {"back",
-     "go back|back|back arrow|left arrow|chevron left|previous arrow|previous|prev|return|step back|navigate back",
-     "back|previous|go back|return|back arrow|navigate back"},
-    {"next-continue",
-     "next|continue|proceed|go forward|forward|forward arrow|right arrow|advance|keep going|skip",
-     "next|continue|forward|proceed|skip|go forward"},
-    {"profile-account", "profile|my profile|account|my account|avatar|user",
-     "profile|account|my account|user profile|manage account"},
-    {"help", "help|support|question mark|docs|documentation|guide|about|faq",
-     "help|support|documentation|about|faq|help center"},
-    {"download",
-     "download|download it|download arrow|down arrow|get file|export|export it|export file|save file|save to disk",
-     "download|export|save file|download file|export file"},
-    {"upload", "upload|attach|paperclip|attach file|add file|import|browse files",
-     "upload|attach|attach file|import|choose file|add attachment"},
-    {"play", "play|resume|start playing|unpause", "play|resume"},
-    {"pause", "pause|stop playing|hold", "pause|stop"},
-    {"mute", "mute|silence|turn off sound|mic off|unmute", "mute|unmute|audio|microphone"},
-    {"bookmark", "star|star it|favorite|bookmark|save bookmark|heart|like",
-     "bookmark|favorite|star|like"},
-    {"copy", "copy|copy it|copy text|duplicate|clone", "copy|duplicate|clone|copy to clipboard"},
-    {"home", "home|go home|house|dashboard|main page|overview", "home|dashboard|overview"},
-    {"auth", "sign on|log me in|sign me in|authenticate|login|signin|unlock",
-     "sign in|log in|login|signin|enter password|unlock|authenticate"},
-    {"more", "three dots|ellipsis|overflow|hamburger|more options|more actions|kebab",
-     "more|more options|more actions|menu|show more"},
-    {"calendar", "calendar|schedule|my schedule|events|agenda", "calendar|schedule|events|agenda"},
-    {"messages", "messages|my messages|chats|dms|mail|email|my email|envelope",
-     "messages|chat|inbox|mail|email|direct messages"},
-    {"print", "print|print it|printer|print page", "print|print page"},
-    {"theme", "dark mode|night mode|light mode|moon|sun|theme|appearance",
-     "appearance|theme|dark mode|light mode|toggle theme"}
-  ]
-  |> Enum.map(fn {id, queries, targets} ->
-    %{
-      id: id,
-      queries: String.split(queries, "|"),
-      targets: String.split(targets, "|")
-    }
-  end)
+              {"send-reply",
+               "send|send it|submit|submit it|reply|reply to it|deliver|dispatch|send message|send reply|send email|paper plane|paper airplane|airplane",
+               "send|submit|reply|deliver|send now|send message|send email|submit form|paper plane|paper airplane"},
+              {"publish-post",
+               "publish|publish it|post|post it|post reply|post comment|go live|ship it",
+               "publish|post|go live|publish now|post comment|post reply"},
+              {"notifications",
+               "alerts|my alerts|alert|bell|notifications|my notifications|notifs|inbox alerts|updates|activity|pings|mentions",
+               "notifications|notification|alerts|activity|bell|inbox|updates|mentions"},
+              {"settings",
+               "gear|cog|cogwheel|wrench|prefs|pref|preferences|settings|system settings|system preferences|config|configure|configuration|options|setup|control panel",
+               "settings|preferences|options|configuration|configure|account settings|app settings|general settings|gear|cog|prefs"},
+              {"search",
+               "find|look up|lookup|search|magnifying glass|magnifier|loupe|query|filter|locate",
+               "search|find|filter|lookup|search bar|search field|quick find|find in page|magnifying glass|magnifier"},
+              {"close-dismiss",
+               "dismiss|dismiss it|shut|shut it|close|close it|close x|x|cross|exit|cancel|cancel it|abort|nevermind|never mind|back out|close window|close dialog|close modal|get rid of",
+               "close|cancel|dismiss|exit|no thanks|not now|hide|close window|close dialog|close tab|close x|x|cross"},
+              {"create-add",
+               "add new|plus|plus sign|new|create|create new|add|compose|make new|start new|write new|draft",
+               "new|create|add|compose|plus|new item|new file|new note|new message|new chat|new tab|new document|new project|new folder|create new|add item"},
+              {"share",
+               "copy link|copy url|share|share it|share link|invite|send link|export link|collaborate|upload arrow",
+               "share|copy link|copy url|invite|share link|collaborate"},
+              {"delete-trash",
+               "trash|trash it|trash can|trashcan|bin|recycle bin|garbage|delete|delete it|remove|remove it|erase|discard|throw away|toss|wipe",
+               "delete|remove|trash|bin|move to trash|discard|erase|delete item|delete account|delete project|empty trash"},
+              {"save", "save|save it|save changes|keep|keep changes|floppy|apply|confirm",
+               "save|save changes|apply|keep|save as|confirm|ok"},
+              {"edit", "edit|edit it|pencil|modify|rename", "edit|rename|modify|pencil"},
+              {"refresh",
+               "refresh|refresh it|reload|reload page|reload this page|sync|sync now|retry|try again|circular arrow",
+               "refresh|reload|sync|retry|try again|reload page|reload this page"},
+              {"back",
+               "go back|back|back arrow|left arrow|chevron left|previous arrow|previous|prev|return|step back|navigate back",
+               "back|previous|go back|return|back arrow|navigate back"},
+              {"next-continue",
+               "next|continue|proceed|go forward|forward|forward arrow|right arrow|advance|keep going|skip",
+               "next|continue|forward|proceed|skip|go forward"},
+              {"profile-account", "profile|my profile|account|my account|avatar|user",
+               "profile|account|my account|user profile|manage account"},
+              {"help", "help|support|question mark|docs|documentation|guide|about|faq",
+               "help|support|documentation|about|faq|help center"},
+              {"download",
+               "download|download it|download arrow|down arrow|get file|export|export it|export file|save file|save to disk",
+               "download|export|save file|download file|export file"},
+              {"upload", "upload|attach|paperclip|attach file|add file|import|browse files",
+               "upload|attach|attach file|import|choose file|add attachment"},
+              {"play", "play|resume|start playing|unpause", "play|resume"},
+              {"pause", "pause|stop playing|hold", "pause|stop"},
+              {"mute", "mute|silence|turn off sound|mic off|unmute",
+               "mute|unmute|audio|microphone"},
+              {"bookmark", "star|star it|favorite|bookmark|save bookmark|heart|like",
+               "bookmark|favorite|star|like"},
+              {"copy", "copy|copy it|copy text|duplicate|clone",
+               "copy|duplicate|clone|copy to clipboard"},
+              {"home", "home|go home|house|dashboard|main page|overview",
+               "home|dashboard|overview"},
+              {"auth", "sign on|log me in|sign me in|authenticate|login|signin|unlock",
+               "sign in|log in|login|signin|enter password|unlock|authenticate"},
+              {"more", "three dots|ellipsis|overflow|hamburger|more options|more actions|kebab",
+               "more|more options|more actions|menu|show more"},
+              {"calendar", "calendar|schedule|my schedule|events|agenda",
+               "calendar|schedule|events|agenda"},
+              {"messages", "messages|my messages|chats|dms|mail|email|my email|envelope",
+               "messages|chat|inbox|mail|email|direct messages"},
+              {"print", "print|print it|printer|print page", "print|print page"},
+              {"theme", "dark mode|night mode|light mode|moon|sun|theme|appearance",
+               "appearance|theme|dark mode|light mode|toggle theme"}
+            ]
+            |> Enum.map(fn {id, queries, targets} ->
+              %{
+                id: id,
+                queries: String.split(queries, "|"),
+                targets: String.split(targets, "|")
+              }
+            end)
 
   # ── Field access (atom or string keys) ────────────────────────────────
 
@@ -215,7 +217,8 @@ defmodule OptimalSystemAgent.Harness.Bench.AxGrounding do
         %{el: el, idx: idx, prio: ax_priority(el), name: ax_display_name(el)}
       end)
       |> Enum.filter(fn item ->
-        item.name != "" or MapSet.member?(@interactive_roles, to_string(field(item.el, :role, "")))
+        item.name != "" or
+          MapSet.member?(@interactive_roles, to_string(field(item.el, :role, "")))
       end)
       |> Enum.sort_by(fn item -> {item.prio, item.idx} end)
       |> Enum.take(cap)
@@ -307,7 +310,7 @@ defmodule OptimalSystemAgent.Harness.Bench.AxGrounding do
             overlay = ax_priority(item) == 0
 
             rank_score =
-              best_field_score + (if leaf, do: 0.05, else: if(interactive, do: 0.03, else: 0.0)) +
+              best_field_score + if(leaf, do: 0.05, else: if(interactive, do: 0.03, else: 0.0)) +
                 if(overlay, do: 0.02, else: 0.0)
 
             %{
@@ -332,8 +335,10 @@ defmodule OptimalSystemAgent.Harness.Bench.AxGrounding do
           |> Enum.reject(fn {outer, i} ->
             Enum.any?(Enum.with_index(matched), fn {inner, j} ->
               i != j and ax_encloses(outer.item, inner.item) and
-                ((inner.leaf and inner.text_score >= outer.text_score - if(outer.leaf, do: 0.12, else: 0.18)) or
-                   (not outer.leaf and not inner.leaf and inner.text_score >= outer.text_score - 0.04))
+                ((inner.leaf and
+                    inner.text_score >= outer.text_score - if(outer.leaf, do: 0.12, else: 0.18)) or
+                   (not outer.leaf and not inner.leaf and
+                      inner.text_score >= outer.text_score - 0.04))
             end)
           end)
           |> Enum.map(fn {c, _} -> c end)
@@ -394,7 +399,9 @@ defmodule OptimalSystemAgent.Harness.Bench.AxGrounding do
     else
       query_norm = ax_normalize_match(trimmed)
       query_plain_raw = ax_strip_punct(query_norm)
-      query_plain = if query_plain_raw == "", do: Map.get(@glyph_aliases, trimmed, ""), else: query_plain_raw
+
+      query_plain =
+        if query_plain_raw == "", do: Map.get(@glyph_aliases, trimmed, ""), else: query_plain_raw
 
       if query_plain == "" or deictic_or_ambiguous?(query_plain) do
         nil
@@ -419,7 +426,8 @@ defmodule OptimalSystemAgent.Harness.Bench.AxGrounding do
               {matched_concepts, core_plain}
             end
 
-          has_foreground = Enum.any?(list, fn item -> to_string(field(item, :source, "")) != "dock" end)
+          has_foreground =
+            Enum.any?(list, fn item -> to_string(field(item, :source, "")) != "dock" end)
 
           mentions_system_or_dock = Regex.match?(~r/\b(?:system|dock|macos)\b/iu, query_plain)
 
@@ -462,7 +470,8 @@ defmodule OptimalSystemAgent.Harness.Bench.AxGrounding do
           suppressed = suppress_semantic(list, final_scores, min_score)
 
           {top_idx, top_score, second_score} =
-            Enum.reduce(Enum.with_index(final_scores), {-1, 0.0, 0.0}, fn {score, i}, {ti, ts, ss} ->
+            Enum.reduce(Enum.with_index(final_scores), {-1, 0.0, 0.0}, fn {score, i},
+                                                                          {ti, ts, ss} ->
               cond do
                 Enum.at(suppressed, i) ->
                   {ti, ts, ss}
@@ -565,7 +574,12 @@ defmodule OptimalSystemAgent.Harness.Bench.AxGrounding do
 
   def ax_display_name(el) do
     title = ax_clean_text(field(el, :title, ""))
-    if title != "", do: title, else: ax_clean_text(field(el, :description, "")) |> then(fn d -> if d != "", do: d, else: ax_clean_text(field(el, :value, "")) end)
+
+    if title != "",
+      do: title,
+      else:
+        ax_clean_text(field(el, :description, ""))
+        |> then(fn d -> if d != "", do: d, else: ax_clean_text(field(el, :value, "")) end)
   end
 
   defp ax_priority(el) do
@@ -658,7 +672,7 @@ defmodule OptimalSystemAgent.Harness.Bench.AxGrounding do
         ratio = min(1.0, String.length(query_plain) / max(1, String.length(cand_plain)))
 
         if exact_word or ratio >= 0.6 do
-          (if exact_word, do: 0.83, else: 0.76) + 0.08 * ratio
+          if(exact_word, do: 0.83, else: 0.76) + 0.08 * ratio
         else
           fallback_score(query_plain, cand_plain)
         end
@@ -751,7 +765,8 @@ defmodule OptimalSystemAgent.Harness.Bench.AxGrounding do
         if tokens == [] do
           true
         else
-          Enum.reduce_while(tokens, {false, false, false}, fn token, {has_core, has_visual, has_role} ->
+          Enum.reduce_while(tokens, {false, false, false}, fn token,
+                                                              {has_core, has_visual, has_role} ->
             is_core = MapSet.member?(@core_deictics, token)
             is_visual = MapSet.member?(@visual_modifiers, token)
             is_role = MapSet.member?(@generic_roles, token)
@@ -858,7 +873,13 @@ defmodule OptimalSystemAgent.Harness.Bench.AxGrounding do
 
   defp normalize_candidate_field(_), do: ""
 
-  defp score_deterministic_semantic(core_plain, matched_concepts, item, has_foreground, mentions_system_or_dock) do
+  defp score_deterministic_semantic(
+         core_plain,
+         matched_concepts,
+         item,
+         has_foreground,
+         mentions_system_or_dock
+       ) do
     fields =
       [field(item, :title, ""), field(item, :description, ""), field(item, :value, "")]
       |> Enum.map(&normalize_candidate_field/1)
@@ -872,7 +893,10 @@ defmodule OptimalSystemAgent.Harness.Bench.AxGrounding do
           best =
             if String.length(core_plain) >= 2 do
               field_no_badge = String.replace(field, ~r/\s+\d+$/u, "") |> String.trim()
-              if field == core_plain or field_no_badge == core_plain, do: max(best, 1.0), else: best
+
+              if field == core_plain or field_no_badge == core_plain,
+                do: max(best, 1.0),
+                else: best
             else
               best
             end
@@ -988,6 +1012,10 @@ defmodule OptimalSystemAgent.Harness.Bench.AxGrounding do
   end
 
   defp strip_unsafe_format_chars(s) do
-    String.replace(s, ~r/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\x{200e}\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}]/u, "")
+    String.replace(
+      s,
+      ~r/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\x{200e}\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}]/u,
+      ""
+    )
   end
 end

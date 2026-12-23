@@ -24,9 +24,9 @@ defmodule OptimalSystemAgent.Harness.Bench.ReflexRouter do
   @miosa_name_pattern "(?:miosa|miasa|mias\\s+a|my\\s+as\\s+a|meosa|mosa|myosa|miyosa|me\\s+also|mi\\s+osa|my\\s+osa|mi\\s+oso|me\\s+osa)"
 
   @minimize_miosa_re Regex.compile!(
-                      "^(?:(?:ok(?:ay)?|hey(?:\\s+sky)?|sky|please|just|um+|uh+|yo)[,\\s]+)*(?:(?:can|could|would)\\s+you\\s+)?(?:please\\s+)?(?:just\\s+)?(?:like\\s+)?(?:(?:lower|minimize|minimise|hide|tuck|collapse)\\s+(?:the\\s+)?#{@miosa_name_pattern}(?:\\s+(?:window|app))?|(?:get|move|push|put)\\s+(?:the\\s+)?#{@miosa_name_pattern}(?:\\s+(?:window|app))?\\s+(?:out\\s+of\\s+(?:the|my)\\s+way|down|away))(?:\\s+(?:for\\s+me|real\\s+quick|right\\s+now|now|please))?[.!?]?$",
-                      "iu"
-                    )
+                       "^(?:(?:ok(?:ay)?|hey(?:\\s+sky)?|sky|please|just|um+|uh+|yo)[,\\s]+)*(?:(?:can|could|would)\\s+you\\s+)?(?:please\\s+)?(?:just\\s+)?(?:like\\s+)?(?:(?:lower|minimize|minimise|hide|tuck|collapse)\\s+(?:the\\s+)?#{@miosa_name_pattern}(?:\\s+(?:window|app))?|(?:get|move|push|put)\\s+(?:the\\s+)?#{@miosa_name_pattern}(?:\\s+(?:window|app))?\\s+(?:out\\s+of\\s+(?:the|my)\\s+way|down|away))(?:\\s+(?:for\\s+me|real\\s+quick|right\\s+now|now|please))?[.!?]?$",
+                       "iu"
+                     )
 
   @close_app_aliases %{
     "settings" => "System Settings",
@@ -54,9 +54,9 @@ defmodule OptimalSystemAgent.Harness.Bench.ReflexRouter do
   }
 
   @close_app_re Regex.compile!(
-                 "^(?:(?:ok(?:ay)?|hey(?:\\s+sky)?|sky|please|just|um|uh)[,\\s]+)*(?:(?:can|could|would)\\s+you\\s+)?(?:please\\s+)?(?:just\\s+)?(?:close|quit|exit|dismiss)\\s+(?:the\\s+)?([a-z0-9][a-z0-9 .+-]{1,36}?)(?:\\s+(?:window|app|for\\s+me|right\\s+now|now|please))*[.!?]?$",
-                 "iu"
-               )
+                  "^(?:(?:ok(?:ay)?|hey(?:\\s+sky)?|sky|please|just|um|uh)[,\\s]+)*(?:(?:can|could|would)\\s+you\\s+)?(?:please\\s+)?(?:just\\s+)?(?:close|quit|exit|dismiss)\\s+(?:the\\s+)?([a-z0-9][a-z0-9 .+-]{1,36}?)(?:\\s+(?:window|app|for\\s+me|right\\s+now|now|please))*[.!?]?$",
+                  "iu"
+                )
 
   @polite_prefix "^(?:(?:ok(?:ay)?|hey(?:\\s+sky)?|sky|please|just|um+|uh+|yo)[,\\s]+)*(?:(?:can|could|would)\\s+you\\s+)?(?:please\\s+)?(?:just\\s+)?(?:like\\s+)?"
   @polite_suffix "(?:\\s+(?:a\\s+(?:little\\s+)?bit|real\\s+quick|for\\s+me|right\\s+now|now|please))*[.!?]?$"
@@ -152,41 +152,41 @@ defmodule OptimalSystemAgent.Harness.Bench.ReflexRouter do
   }
 
   @spoken_modified_key_aliases Map.merge(@spoken_special_key_aliases, %{
-                                    "zero" => "0",
-                                    "one" => "1",
-                                    "two" => "2",
-                                    "three" => "3",
-                                    "four" => "4",
-                                    "five" => "5",
-                                    "six" => "6",
-                                    "seven" => "7",
-                                    "eight" => "8",
-                                    "nine" => "9",
-                                    "plus" => "Plus",
-                                    "+" => "Plus",
-                                    "equals" => "Plus",
-                                    "equal" => "Plus",
-                                    "=" => "Plus",
-                                    "minus" => "Minus",
-                                    "-" => "Minus",
-                                    "dash" => "Minus",
-                                    "[" => "[",
-                                    "left bracket" => "[",
-                                    "open bracket" => "[",
-                                    "]" => "]",
-                                    "right bracket" => "]",
-                                    "close bracket" => "]",
-                                    "/" => "/",
-                                    "slash" => "/",
-                                    "," => ",",
-                                    "comma" => ",",
-                                    "." => ".",
-                                    "period" => ".",
-                                    "dot" => ".",
-                                    "`" => "`",
-                                    "backtick" => "`",
-                                    "tilde" => "`"
-                                  })
+                                 "zero" => "0",
+                                 "one" => "1",
+                                 "two" => "2",
+                                 "three" => "3",
+                                 "four" => "4",
+                                 "five" => "5",
+                                 "six" => "6",
+                                 "seven" => "7",
+                                 "eight" => "8",
+                                 "nine" => "9",
+                                 "plus" => "Plus",
+                                 "+" => "Plus",
+                                 "equals" => "Plus",
+                                 "equal" => "Plus",
+                                 "=" => "Plus",
+                                 "minus" => "Minus",
+                                 "-" => "Minus",
+                                 "dash" => "Minus",
+                                 "[" => "[",
+                                 "left bracket" => "[",
+                                 "open bracket" => "[",
+                                 "]" => "]",
+                                 "right bracket" => "]",
+                                 "close bracket" => "]",
+                                 "/" => "/",
+                                 "slash" => "/",
+                                 "," => ",",
+                                 "comma" => ",",
+                                 "." => ".",
+                                 "period" => ".",
+                                 "dot" => ".",
+                                 "`" => "`",
+                                 "backtick" => "`",
+                                 "tilde" => "`"
+                               })
 
   @spoken_hotkey_utterance_re Regex.compile!(
                                 "^(?:please\\s+)?(?:press|hit|tap)\\s+(?:the\\s+)?(.+?)(?:\\s+please)?[.!?]?$",
@@ -200,9 +200,9 @@ defmodule OptimalSystemAgent.Harness.Bench.ReflexRouter do
   ))
 
   @open_url_utterance_re Regex.compile!(
-                         "^(?:please\\s+)?(?:open|go\\s+to|navigate\\s+to|visit|launch|browse\\s+to)\\s+(?:the\\s+(?:site|website|url|link|page)\\s+)?(\\S+?)(?:\\s+please)?[.!?]?$",
-                         "iu"
-                       )
+                           "^(?:please\\s+)?(?:open|go\\s+to|navigate\\s+to|visit|launch|browse\\s+to)\\s+(?:the\\s+(?:site|website|url|link|page)\\s+)?(\\S+?)(?:\\s+please)?[.!?]?$",
+                           "iu"
+                         )
 
   @explicit_http_url_re Regex.compile!("^https?://[^\\s]+$", "iu")
   @localhost_url_re Regex.compile!("^localhost:\\d{1,5}(?:[/?#][^\\s]*)?$", "iu")
@@ -244,7 +244,8 @@ defmodule OptimalSystemAgent.Harness.Bench.ReflexRouter do
   ]
 
   @browser_nav_hotkey_rules [
-    {Regex.compile!("^(?:please\\s+)?(?:go|navigate)\\s+back(?:\\s+please)?[.!?]?$", "iu"), :back},
+    {Regex.compile!("^(?:please\\s+)?(?:go|navigate)\\s+back(?:\\s+please)?[.!?]?$", "iu"),
+     :back},
     {Regex.compile!("^(?:please\\s+)?(?:go|navigate)\\s+forward(?:\\s+please)?[.!?]?$", "iu"),
      :forward},
     {Regex.compile!(
@@ -274,7 +275,8 @@ defmodule OptimalSystemAgent.Harness.Bench.ReflexRouter do
      :undo, 0.96},
     {Regex.compile!("^(?:please\\s+)?redo(?:\\s+(?:that|this|it))?(?:\\s+please)?[.!?]?$", "iu"),
      :redo, 0.96},
-    {Regex.compile!("^(?:please\\s+)?select\\s+all(?:\\s+please)?[.!?]?$", "iu"), :select_all, 0.96},
+    {Regex.compile!("^(?:please\\s+)?select\\s+all(?:\\s+please)?[.!?]?$", "iu"), :select_all,
+     0.96},
     {Regex.compile!(
        "^(?:please\\s+)?(?:press|hit)\\s+(?:the\\s+)?(?:enter|return)(?:\\s+key)?(?:\\s+please)?[.!?]?$",
        "iu"
@@ -294,9 +296,9 @@ defmodule OptimalSystemAgent.Harness.Bench.ReflexRouter do
   ]
 
   @leading_filler_re Regex.compile!(
-                      "^(?:(?:um+|uh+|hmm+|er+|ok(?:ay)?|alright|all\\s+right|cool|well|now|hey|hi|yo|so|please)(?:[,.!?\\s]+|$))+(?:(?:skye?|optimal)(?:[,.!?\\s]+|$))?",
-                      "iu"
-                    )
+                       "^(?:(?:um+|uh+|hmm+|er+|ok(?:ay)?|alright|all\\s+right|cool|well|now|hey|hi|yo|so|please)(?:[,.!?\\s]+|$))+(?:(?:skye?|optimal)(?:[,.!?\\s]+|$))?",
+                       "iu"
+                     )
 
   @browser_app_patterns [
     ~r/\b(?:google\s+)?chrome\b/iu,
@@ -411,7 +413,8 @@ defmodule OptimalSystemAgent.Harness.Bench.ReflexRouter do
     if stop?(low) do
       %{action: "stop", confidence: 0.98}
     else
-      is_fly_out_phrase = Regex.match?(~r/^fly\s+out(?:\s+(?:and\s+)?(?:check|to|open))?\s+[^,;.!?]{1,40}$/iu, low)
+      is_fly_out_phrase =
+        Regex.match?(~r/^fly\s+out(?:\s+(?:and\s+)?(?:check|to|open))?\s+[^,;.!?]{1,40}$/iu, low)
 
       if explicit_escalation?(low, is_fly_out_phrase) do
         %{action: "escalate", confidence: 0.98}
@@ -461,10 +464,18 @@ defmodule OptimalSystemAgent.Harness.Bench.ReflexRouter do
 
     cond do
       # Fly out / fly in
-      fly_out_match = run_regex(~r/^(?:fly\s+out(?:\s+(?:and\s+)?(?:check|to|open))?|leave\s+space(?:\s+for)?)\s*(.*)$/iu, raw) ->
+      fly_out_match =
+          run_regex(
+            ~r/^(?:fly\s+out(?:\s+(?:and\s+)?(?:check|to|open))?|leave\s+space(?:\s+for)?)\s*(.*)$/iu,
+            raw
+          ) ->
         [_, target] = fly_out_match
         target = strip_trailing_punct(target)
-        Map.merge(%{action: "fly-out", confidence: 0.96}, if(target != "", do: %{target: target}, else: %{}))
+
+        Map.merge(
+          %{action: "fly-out", confidence: 0.96},
+          if(target != "", do: %{target: target}, else: %{})
+        )
 
       Regex.match?(
         ~r/^(?:please\s+)?(?:fly\s+in|come\s+back(?:\s+(?:home|inside|in|here))?|return\s+(?:home|inside|to\s+miosa))(?:\s+please)?[.!?]?$/iu,
@@ -473,12 +484,22 @@ defmodule OptimalSystemAgent.Harness.Bench.ReflexRouter do
         %{action: "fly-in", confidence: 0.96}
 
       # Browser-only hotkeys
-      browser_rule = Enum.find(@browser_string_hotkey_rules, fn {pattern, _kind} -> Regex.match?(pattern, low) end) ->
+      browser_rule =
+          Enum.find(@browser_string_hotkey_rules, fn {pattern, _kind} ->
+            Regex.match?(pattern, low)
+          end) ->
         {_pattern, kind} = browser_rule
         keys = browser_string_keys(kind, is_mac, hotkey_mod)
-        if in_browser, do: %{action: "hotkey", args: %{keys: keys}, confidence: 0.97}, else: %{action: "escalate", confidence: 0.5}
 
-      tab_num_match = run_regex(~r/^(?:please\s+)?(?:(?:switch|go)\s+to\s+)?tab\s+(1|2|3|4|5|6|7|8|9|one|two|three|four|five|six|seven|eight|nine)(?:\s+please)?[.!?]?$/iu, low) ->
+        if in_browser,
+          do: %{action: "hotkey", args: %{keys: keys}, confidence: 0.97},
+          else: %{action: "escalate", confidence: 0.5}
+
+      tab_num_match =
+          run_regex(
+            ~r/^(?:please\s+)?(?:(?:switch|go)\s+to\s+)?tab\s+(1|2|3|4|5|6|7|8|9|one|two|three|four|five|six|seven|eight|nine)(?:\s+please)?[.!?]?$/iu,
+            low
+          ) ->
         if not in_browser do
           %{action: "escalate", confidence: 0.5}
         else
@@ -498,21 +519,43 @@ defmodule OptimalSystemAgent.Harness.Bench.ReflexRouter do
         %{action: "open_app", target: "System Settings", confidence: 0.96}
 
       # Browser navigation hotkeys
-      nav_rule = Enum.find(@browser_nav_hotkey_rules, fn {pattern, _kind} -> Regex.match?(pattern, low) end) ->
+      nav_rule =
+          Enum.find(@browser_nav_hotkey_rules, fn {pattern, _kind} ->
+            Regex.match?(pattern, low)
+          end) ->
         {_pattern, kind} = nav_rule
-        if in_browser, do: %{action: "hotkey", args: %{keys: browser_nav_keys(kind, platform, mod)}, confidence: 0.96}, else: %{action: "escalate", confidence: 0.5}
+
+        if in_browser,
+          do: %{
+            action: "hotkey",
+            args: %{keys: browser_nav_keys(kind, platform, mod)},
+            confidence: 0.96
+          },
+          else: %{action: "escalate", confidence: 0.5}
 
       # Universal OS hotkeys
-      univ_rule = Enum.find(@universal_hotkey_rules, fn {pattern, _kind, _conf} -> Regex.match?(pattern, low) end) ->
+      univ_rule =
+          Enum.find(@universal_hotkey_rules, fn {pattern, _kind, _conf} ->
+            Regex.match?(pattern, low)
+          end) ->
         {_pattern, kind, confidence} = univ_rule
-        %{action: "hotkey", args: %{keys: universal_keys(kind, platform, mod)}, confidence: confidence}
+
+        %{
+          action: "hotkey",
+          args: %{keys: universal_keys(kind, platform, mod)},
+          confidence: confidence
+        }
 
       # Explicit spoken hotkeys
       spoken_hotkey = match_spoken_hotkey(low) ->
         %{action: "hotkey", args: %{keys: spoken_hotkey}, confidence: 0.97}
 
       # Snap
-      snap_match = run_regex(~r/^(?:please\s+)?(?:snap|tile|dock)(?:\s+(?:the\s+|this\s+)?(?:window|app|[a-z0-9._-]{1,24}))?\s+(?:to\s+(?:the\s+)?)?(top-left|top-right|bottom-left|bottom-right|top\s+left|top\s+right|bottom\s+left|bottom\s+right|left|right|full|center|top|bottom)(?:\s+please)?[.!?]?$/iu, low) ->
+      snap_match =
+          run_regex(
+            ~r/^(?:please\s+)?(?:snap|tile|dock)(?:\s+(?:the\s+|this\s+)?(?:window|app|[a-z0-9._-]{1,24}))?\s+(?:to\s+(?:the\s+)?)?(top-left|top-right|bottom-left|bottom-right|top\s+left|top\s+right|bottom\s+left|bottom\s+right|left|right|full|center|top|bottom)(?:\s+please)?[.!?]?$/iu,
+            low
+          ) ->
         [_, preset] = snap_match
         preset = String.replace(preset, ~r/\s+/u, "-")
         %{action: "snap", args: %{preset: preset}, confidence: 0.97}
@@ -531,20 +574,36 @@ defmodule OptimalSystemAgent.Harness.Bench.ReflexRouter do
         %{action: "resize", args: %{preset: "compact"}, confidence: 0.95}
 
       # Scroll
-      scroll_match = run_regex(~r/^(?:please\s+)?scroll\s+(?:(up|down|left|right)(?:\s+(?:a\s+bit|a\s+little|more))?|(?:all\s+the\s+way\s+)?(?:to\s+)?(?:the\s+)?(top|bottom))(?:\s+please)?[.!?]?$/iu, low, 2) ->
+      scroll_match =
+          run_regex(
+            ~r/^(?:please\s+)?scroll\s+(?:(up|down|left|right)(?:\s+(?:a\s+bit|a\s+little|more))?|(?:all\s+the\s+way\s+)?(?:to\s+)?(?:the\s+)?(top|bottom))(?:\s+please)?[.!?]?$/iu,
+            low,
+            2
+          ) ->
         [_, dir, edge] = scroll_match
         direction = String.downcase(if(dir != "", do: dir, else: edge))
         %{action: "scroll", args: %{direction: direction}, confidence: 0.96}
 
       open_url_target = extract_open_url_target(raw) ->
-        %{action: "open_url", target: open_url_target, args: %{url: open_url_target}, confidence: 0.97}
+        %{
+          action: "open_url",
+          target: open_url_target,
+          args: %{url: open_url_target},
+          confidence: 0.97
+        }
 
       # Switch to / focus / go to desktop app
-      switch_match = run_regex(~r/^(?:please\s+)?(?:switch\s+to|focus|bring\s+up|go\s+to)\s+([a-z0-9][a-z0-9 ._-]{0,40})[.!?]?$/iu, raw) ->
+      switch_match =
+          run_regex(
+            ~r/^(?:please\s+)?(?:switch\s+to|focus|bring\s+up|go\s+to)\s+([a-z0-9][a-z0-9 ._-]{0,40})[.!?]?$/iu,
+            raw
+          ) ->
         [_, target] = switch_match
         target = strip_trailing_punct(target)
         target_words = target |> String.downcase() |> String.split(~r/\s+/, trim: true)
-        looks_like_url = Regex.match?(~r/\.(?:com|org|net|io|ai|dev|app|co|gov|edu|gg|tv)\b/iu, target)
+
+        looks_like_url =
+          Regex.match?(~r/\.(?:com|org|net|io|ai|dev|app|co|gov|edu|gg|tv)\b/iu, target)
 
         if not looks_like_url and length(target_words) in 1..4 and
              not MapSet.member?(@non_app_open_targets, hd(target_words)) do
@@ -561,13 +620,22 @@ defmodule OptimalSystemAgent.Harness.Bench.ReflexRouter do
   defp route_after_app(_input, raw, _low) do
     cond do
       # Close
-      close_match = run_regex(~r/^(?:please\s+)?(?:close|dismiss|hide|shut|quit)\s+(?:the\s+)?([a-z0-9][a-z0-9 ._-]{0,40})[.!?]?$/iu, raw) ->
+      close_match =
+          run_regex(
+            ~r/^(?:please\s+)?(?:close|dismiss|hide|shut|quit)\s+(?:the\s+)?([a-z0-9][a-z0-9 ._-]{0,40})[.!?]?$/iu,
+            raw
+          ) ->
         [_, phrase] = close_match
         phrase = strip_trailing_punct(phrase)
         %{action: "close", target: phrase, confidence: 0.95}
 
       # Open
-      open_match = run_regex(~r/^(?:please\s+)?(open|launch|create|show(?!\s+me\b))\s+(?:(a|an|the|new)\s+)?([a-z0-9][a-z0-9 ._-]{0,40})[.!?]?$/iu, raw, 3) ->
+      open_match =
+          run_regex(
+            ~r/^(?:please\s+)?(open|launch|create|show(?!\s+me\b))\s+(?:(a|an|the|new)\s+)?([a-z0-9][a-z0-9 ._-]{0,40})[.!?]?$/iu,
+            raw,
+            3
+          ) ->
         [verb, article, phrase] = normalize_run(open_match)
         verb = String.downcase(verb)
         article = String.downcase(article)
@@ -575,10 +643,15 @@ defmodule OptimalSystemAgent.Harness.Bench.ReflexRouter do
         phrase_words = phrase |> String.downcase() |> String.split(~r/\s+/, trim: true)
 
         cond do
-          (verb in ["open", "launch"]) and article == "" and length(phrase_words) in 1..4 and
+          verb in ["open", "launch"] and article == "" and length(phrase_words) in 1..4 and
               not MapSet.member?(@non_app_open_targets, hd(phrase_words)) ->
             clean_app = phrase |> String.replace(~r/\.app$/iu, "") |> String.trim()
-            %{action: "open_app", target: if(clean_app == "", do: phrase, else: clean_app), confidence: 0.96}
+
+            %{
+              action: "open_app",
+              target: if(clean_app == "", do: phrase, else: clean_app),
+              confidence: 0.96
+            }
 
           article in ["a", "an", "new"] or verb == "create" ->
             %{action: "open", target: phrase, confidence: 0.95}
@@ -737,7 +810,14 @@ defmodule OptimalSystemAgent.Harness.Bench.ReflexRouter do
             domain_match = run_regex(@bare_domain_url_re, candidate) ->
               [_, host_full] = domain_match
               host = String.downcase(host_full)
-              rest = binary_part(candidate, byte_size(host_full), byte_size(candidate) - byte_size(host_full))
+
+              rest =
+                binary_part(
+                  candidate,
+                  byte_size(host_full),
+                  byte_size(candidate) - byte_size(host_full)
+                )
+
               single_label_dot_app = Regex.match?(~r/^[^.]+\.app$/u, host)
 
               if single_label_dot_app and rest == "" and
@@ -759,7 +839,9 @@ defmodule OptimalSystemAgent.Harness.Bench.ReflexRouter do
   end
 
   defp downcase_origin(url) do
-    Regex.replace(~r/^(https?:\/\/[^\/?#]+)/iu, url, fn _whole, origin -> String.downcase(origin) end)
+    Regex.replace(~r/^(https?:\/\/[^\/?#]+)/iu, url, fn _whole, origin ->
+      String.downcase(origin)
+    end)
   end
 
   defp valid_http_url?(url) do

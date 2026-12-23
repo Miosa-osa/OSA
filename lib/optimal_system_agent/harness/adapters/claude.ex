@@ -141,7 +141,14 @@ defmodule OptimalSystemAgent.Harness.Adapters.Claude do
   end
 
   defp default_args(options) do
-    base = ["--print", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose"]
+    base = [
+      "--print",
+      "--output-format",
+      "stream-json",
+      "--input-format",
+      "stream-json",
+      "--verbose"
+    ]
 
     base =
       if is_binary(options[:resume]) and options[:resume] != "" do
@@ -366,7 +373,10 @@ defmodule OptimalSystemAgent.Harness.Adapters.Claude do
     end_turn(state, outcome)
   end
 
-  defp handle_control_request(%{"request_id" => request_id, "request" => request} = _message, state) do
+  defp handle_control_request(
+         %{"request_id" => request_id, "request" => request} = _message,
+         state
+       ) do
     case request do
       %{"subtype" => "can_use_tool"} ->
         tool_name = to_string(request["tool_name"] || "tool")
@@ -397,13 +407,20 @@ defmodule OptimalSystemAgent.Harness.Adapters.Claude do
         state
 
       other ->
-        send_control_error(state, request_id, "Unsupported control request: #{inspect(other["subtype"])}")
+        send_control_error(
+          state,
+          request_id,
+          "Unsupported control request: #{inspect(other["subtype"])}"
+        )
+
         state
     end
   end
 
   defp handle_control_request(message, state) do
-    if message["request_id"], do: send_control_error(state, message["request_id"], "Invalid control request")
+    if message["request_id"],
+      do: send_control_error(state, message["request_id"], "Invalid control request")
+
     state
   end
 
@@ -466,7 +483,10 @@ defmodule OptimalSystemAgent.Harness.Adapters.Claude do
     turn = if is_map(turn), do: turn, else: %{}
 
     %{
-      turn_id: to_string(turn[:turn_id] || turn["turn_id"] || "turn-#{System.unique_integer([:positive])}"),
+      turn_id:
+        to_string(
+          turn[:turn_id] || turn["turn_id"] || "turn-#{System.unique_integer([:positive])}"
+        ),
       text: to_string(turn[:text] || turn["text"] || ""),
       task_framing: turn[:task_framing] || turn["task_framing"],
       settings: turn[:settings] || turn["settings"] || %{},

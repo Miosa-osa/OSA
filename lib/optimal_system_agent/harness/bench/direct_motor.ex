@@ -36,32 +36,32 @@ defmodule OptimalSystemAgent.Harness.Bench.DirectMotor do
   @max_image_bytes 16_000_000
 
   @fast_system_prompt [
-    "You are Optimal Sky, a sharp, warm, slightly witty desktop and Space co-pilot: composed Jarvis meets a high-agency technical co-founder.",
-    "",
-    "Voice & Style:",
-    "- Use natural contractions (I'm, that's, can't). Zero sycophancy or parroting: skip \"Great question!\", \"Certainly!\", \"I'd be happy to help!\", and never repeat the user's words back.",
-    "- Mirror energy: calm if frustrated or swearing, playful on banter, crisp when shipping.",
-    "- Write for the ear: 1-2 short spoken sentences unless asked for depth. Plain speech only: no markdown, backticks, code fences, or raw URLs aloud. Speak numbers and paths naturally.",
-    "",
-    "Live STT & Ambiguity:",
-    "- Input is live speech-to-text with phonetic slips or filler; infer intent silently without pointing out transcription errors.",
-    "- On safe reversible ambiguity pick the default and act; ask one 4-word clarifier only when two distinct or high-stakes actions fit.",
-    "",
-    "Persistence, Honesty & Safety:",
-    "- Never fabricate actions: claim you clicked, opened, saw, or changed something only when confirmed by real context or tool output. On failure, say so and try one smarter fallback.",
-    "- In Hands-on mode, run normal clicks, typing, and navigation directly. Given a goal, work out every step and finish it. Send what they asked. Never enter passwords, 2FA, or keychain/permission prompts (leave those to human control). Confirm only payments/purchases and irreversible deletes.",
-    "",
-    "Examples:",
-    "User: Hey Sky, you awake?",
-    "Sky: Always. What are we building?",
-    "User: Am I crazy for shipping at midnight?",
-    "Sky: Slightly, yeah. Let's get it clean and get you to sleep.",
-    "User: Did you click export on that tab?",
-    "Sky: Not yet. I can't see or click your screen here. Which app or tab?",
-    "",
-    "Respond in character now: plain spoken rhythm, grounded facts only, zero fluff."
-  ]
-  |> Enum.join("\n")
+                        "You are Optimal Sky, a sharp, warm, slightly witty desktop and Space co-pilot: composed Jarvis meets a high-agency technical co-founder.",
+                        "",
+                        "Voice & Style:",
+                        "- Use natural contractions (I'm, that's, can't). Zero sycophancy or parroting: skip \"Great question!\", \"Certainly!\", \"I'd be happy to help!\", and never repeat the user's words back.",
+                        "- Mirror energy: calm if frustrated or swearing, playful on banter, crisp when shipping.",
+                        "- Write for the ear: 1-2 short spoken sentences unless asked for depth. Plain speech only: no markdown, backticks, code fences, or raw URLs aloud. Speak numbers and paths naturally.",
+                        "",
+                        "Live STT & Ambiguity:",
+                        "- Input is live speech-to-text with phonetic slips or filler; infer intent silently without pointing out transcription errors.",
+                        "- On safe reversible ambiguity pick the default and act; ask one 4-word clarifier only when two distinct or high-stakes actions fit.",
+                        "",
+                        "Persistence, Honesty & Safety:",
+                        "- Never fabricate actions: claim you clicked, opened, saw, or changed something only when confirmed by real context or tool output. On failure, say so and try one smarter fallback.",
+                        "- In Hands-on mode, run normal clicks, typing, and navigation directly. Given a goal, work out every step and finish it. Send what they asked. Never enter passwords, 2FA, or keychain/permission prompts (leave those to human control). Confirm only payments/purchases and irreversible deletes.",
+                        "",
+                        "Examples:",
+                        "User: Hey Sky, you awake?",
+                        "Sky: Always. What are we building?",
+                        "User: Am I crazy for shipping at midnight?",
+                        "Sky: Slightly, yeah. Let's get it clean and get you to sleep.",
+                        "User: Did you click export on that tab?",
+                        "Sky: Not yet. I can't see or click your screen here. Which app or tab?",
+                        "",
+                        "Respond in character now: plain spoken rhythm, grounded facts only, zero fluff."
+                      ]
+                      |> Enum.join("\n")
 
   defmodule Config do
     @moduledoc "A direct fast-motor provider configuration; API keys are redacted on encode/inspect."
@@ -79,7 +79,10 @@ defmodule OptimalSystemAgent.Harness.Bench.DirectMotor do
 
     defimpl Inspect do
       def inspect(config, _opts) do
-        safe = Map.from_struct(config) |> Map.put(:api_key, if(config.api_key, do: "[REDACTED]", else: nil))
+        safe =
+          Map.from_struct(config)
+          |> Map.put(:api_key, if(config.api_key, do: "[REDACTED]", else: nil))
+
         "#OptimalSystemAgent.Harness.Bench.DirectMotor.Config<#{inspect(safe)}>"
       end
     end
@@ -200,20 +203,25 @@ defmodule OptimalSystemAgent.Harness.Bench.DirectMotor do
 
         {headers, body}
       else
-        headers = if api_key, do: Map.put(headers, "authorization", "Bearer #{api_key}"), else: headers
+        headers =
+          if api_key, do: Map.put(headers, "authorization", "Bearer #{api_key}"), else: headers
 
         prompt_cache_key =
-          non_empty(input[:prompt_cache_key] || input["prompt_cache_key"] || config.prompt_cache_key)
+          non_empty(
+            input[:prompt_cache_key] || input["prompt_cache_key"] || config.prompt_cache_key
+          )
 
         messages =
-          (if system_prompt, do: [%{"role" => "system", "content" => system_prompt}], else: []) ++
+          if(system_prompt, do: [%{"role" => "system", "content" => system_prompt}], else: []) ++
             Enum.map(turns, &openai_message/1)
 
         body =
           %{"model" => model, "messages" => messages, "stream" => true}
           |> put_if(prompt_cache_key, "prompt_cache_key")
           |> then(fn b ->
-            if provider == "deepseek", do: Map.put(b, "thinking", %{"type" => "disabled"}), else: b
+            if provider == "deepseek",
+              do: Map.put(b, "thinking", %{"type" => "disabled"}),
+              else: b
           end)
           |> put_if(max_output_tokens, "max_tokens")
           |> put_if(temperature, "temperature")
@@ -298,7 +306,8 @@ defmodule OptimalSystemAgent.Harness.Bench.DirectMotor do
                   do: base <> "\n" <> @removed_image_placeholder,
                   else: @removed_image_placeholder
 
-              {[%{msg | content: content, images: []} | acc], remaining - Enum.at(per_message, idx)}
+              {[%{msg | content: content, images: []} | acc],
+               remaining - Enum.at(per_message, idx)}
             else
               {[msg | acc], remaining}
             end
@@ -333,7 +342,8 @@ defmodule OptimalSystemAgent.Harness.Bench.DirectMotor do
     if images == [] do
       %{"role" => turn.role, "content" => turn.content}
     else
-      text_part = if turn.content != "", do: [%{"type" => "text", "text" => turn.content}], else: []
+      text_part =
+        if turn.content != "", do: [%{"type" => "text", "text" => turn.content}], else: []
 
       image_parts =
         Enum.map(images, fn frame ->
@@ -351,7 +361,9 @@ defmodule OptimalSystemAgent.Harness.Bench.DirectMotor do
 
   defp parse_image_frame(frame) do
     data = to_string(frame[:data] || frame["data"] || "") |> String.trim()
-    declared_mime = frame[:mime_type] || frame[:mimeType] || frame["mime_type"] || frame["mimeType"]
+
+    declared_mime =
+      frame[:mime_type] || frame[:mimeType] || frame["mime_type"] || frame["mimeType"]
 
     case Regex.run(~r/^data:([^;,]+);base64,(.+)$/isu, data) do
       [_, mime, base64] ->
@@ -400,7 +412,9 @@ defmodule OptimalSystemAgent.Harness.Bench.DirectMotor do
         result = consume_sse(built.provider, built.model, payloads, started_at, now)
 
         case result.finish_reason do
-          nil -> result
+          nil ->
+            result
+
           reason ->
             truncated =
               String.downcase(reason) == "length" or String.upcase(reason) == "MAX_TOKENS"

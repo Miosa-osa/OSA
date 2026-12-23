@@ -94,14 +94,21 @@ defmodule OptimalSystemAgent.Harness.Adapters.OpenCode do
   @impl true
   def session_exists?(native_session_id, cwd, options \\ []) do
     case Keyword.get(options, :session_exists) do
-      fun when is_function(fun, 2) -> fun.(native_session_id, cwd)
-      fun when is_function(fun, 1) -> fun.(native_session_id)
+      fun when is_function(fun, 2) ->
+        fun.(native_session_id, cwd)
+
+      fun when is_function(fun, 1) ->
+        fun.(native_session_id)
+
       _ ->
-        data = System.get_env("XDG_DATA_HOME") || Path.join([System.user_home!(), ".local", "share"])
+        data =
+          System.get_env("XDG_DATA_HOME") || Path.join([System.user_home!(), ".local", "share"])
+
         root = Path.join(data, "opencode")
 
         File.exists?(Path.join(root, "opencode.db")) or
-          Path.wildcard(Path.join([root, "storage", "session", "**", "*#{native_session_id}*"])) != []
+          Path.wildcard(Path.join([root, "storage", "session", "**", "*#{native_session_id}*"])) !=
+            []
     end
   end
 
@@ -124,7 +131,9 @@ defmodule OptimalSystemAgent.Harness.Adapters.OpenCode do
   def init({options, host}) do
     Process.flag(:trap_exit, true)
     options = normalize_options(options)
-    client_mod = options[:client] || OptimalSystemAgent.Harness.Adapters.OpenCode.Client.HttpClient
+
+    client_mod =
+      options[:client] || OptimalSystemAgent.Harness.Adapters.OpenCode.Client.HttpClient
 
     state = %__MODULE__{
       options: options,
@@ -185,7 +194,12 @@ defmodule OptimalSystemAgent.Harness.Adapters.OpenCode do
 
     result =
       if is_binary(resume) and resume != "" do
-        case state.client_mod.request(state.client_ref, "GET", "/session/#{URI.encode_www_form(resume)}", nil) do
+        case state.client_mod.request(
+               state.client_ref,
+               "GET",
+               "/session/#{URI.encode_www_form(resume)}",
+               nil
+             ) do
           {:ok, _} -> {:ok, resume}
           {:error, _} -> create_session(state)
         end
@@ -195,7 +209,11 @@ defmodule OptimalSystemAgent.Harness.Adapters.OpenCode do
 
     case result do
       {:ok, session_id} ->
-        AdapterHost.emit(state.host, self(), %{type: :native_session, native_session_id: session_id})
+        AdapterHost.emit(state.host, self(), %{
+          type: :native_session,
+          native_session_id: session_id
+        })
+
         state = %{state | session_id: session_id, ready: true}
 
         state =
@@ -327,7 +345,11 @@ defmodule OptimalSystemAgent.Harness.Adapters.OpenCode do
   end
 
   def handle_info({:harness_child, child, {:exit, status}}, %{server_child: child} = state) do
-    outcome = %{status: :failed, error: "opencode serve exited before finishing (#{inspect(status)})"}
+    outcome = %{
+      status: :failed,
+      error: "opencode serve exited before finishing (#{inspect(status)})"
+    }
+
     state = %{state | server_child: nil, ready: false}
     state = if state.turn, do: finish_turn(state, outcome), else: state
     state = fail_pending(state, outcome.error)
@@ -339,7 +361,16 @@ defmodule OptimalSystemAgent.Harness.Adapters.OpenCode do
       {:noreply, state}
     else
       state = %{state | server_child: nil, server_monitor: nil, ready: false}
-      state = if state.turn, do: finish_turn(state, %{status: :failed, error: "opencode serve ended: #{inspect(reason)}"}), else: state
+
+      state =
+        if state.turn,
+          do:
+            finish_turn(state, %{
+              status: :failed,
+              error: "opencode serve ended: #{inspect(reason)}"
+            }),
+          else: state
+
       {:noreply, state}
     end
   end
@@ -377,11 +408,19 @@ defmodule OptimalSystemAgent.Harness.Adapters.OpenCode do
             %{"reply" => "once"}
           else
             base = %{"reply" => "reject"}
-            if is_binary(answer["note"]) and answer["note"] != "", do: Map.put(base, "message", answer["note"]), else: base
+
+            if is_binary(answer["note"]) and answer["note"] != "",
+              do: Map.put(base, "message", answer["note"]),
+              else: base
           end
 
         if state.client_ref do
-          state.client_mod.request(state.client_ref, "POST", "/permission/#{URI.encode_www_form(request_id)}/reply", body)
+          state.client_mod.request(
+            state.client_ref,
+            "POST",
+            "/permission/#{URI.encode_www_form(request_id)}/reply",
+            body
+          )
         end
 
         {:noreply, %{state | pending_permissions: rest}}
@@ -405,7 +444,11 @@ defmodule OptimalSystemAgent.Harness.Adapters.OpenCode do
     body =
       %{
         "parts" => [%{"type" => "text", "text" => turn.text}],
-        "agent" => if((settings["interactionMode"] || settings[:interaction_mode]) == "plan", do: "plan", else: "build")
+        "agent" =>
+          if((settings["interactionMode"] || settings[:interaction_mode]) == "plan",
+            do: "plan",
+            else: "build"
+          )
       }
       |> put_model(turn.model)
 
@@ -416,7 +459,15 @@ defmodule OptimalSystemAgent.Harness.Adapters.OpenCode do
            body
          ) do
       {:ok, _} ->
-        turn_state = %{turn_id: turn.turn_id, from: from, aborted: false, error: nil, timer: nil, busy: false}
+        turn_state = %{
+          turn_id: turn.turn_id,
+          from: from,
+          aborted: false,
+          error: nil,
+          timer: nil,
+          busy: false
+        }
+
         {:noreply, %{state | normalizer: normalizer, turn: turn_state}}
 
       {:error, reason} ->
@@ -427,8 +478,11 @@ defmodule OptimalSystemAgent.Harness.Adapters.OpenCode do
 
   defp put_model(body, model) when is_binary(model) and model not in ["", "default"] do
     case String.split(model, "/", parts: 2) do
-      [provider, model_id] -> Map.put(body, "model", %{"providerID" => provider, "modelID" => model_id})
-      _ -> Map.put(body, "model", %{"modelID" => model})
+      [provider, model_id] ->
+        Map.put(body, "model", %{"providerID" => provider, "modelID" => model_id})
+
+      _ ->
+        Map.put(body, "model", %{"modelID" => model})
     end
   end
 
@@ -457,7 +511,12 @@ defmodule OptimalSystemAgent.Harness.Adapters.OpenCode do
     AdapterHost.emit(state.host, self(), %{type: :item, item: item})
 
     if state.client_ref do
-      state.client_mod.request(state.client_ref, "POST", "/question/#{URI.encode_www_form(id)}/reject", nil)
+      state.client_mod.request(
+        state.client_ref,
+        "POST",
+        "/question/#{URI.encode_www_form(id)}/reject",
+        nil
+      )
     end
 
     state
@@ -497,7 +556,9 @@ defmodule OptimalSystemAgent.Harness.Adapters.OpenCode do
         if error["name"] == "MessageAbortedError" or turn.aborted do
           finish_turn(state, %{status: :cancelled, error: nil})
         else
-          message = get_in(error, ["data", "message"]) || error["name"] || "OpenCode reported an error"
+          message =
+            get_in(error, ["data", "message"]) || error["name"] || "OpenCode reported an error"
+
           finish_turn(state, %{status: :failed, error: message})
         end
     end
@@ -524,7 +585,10 @@ defmodule OptimalSystemAgent.Harness.Adapters.OpenCode do
     turn = if is_map(turn), do: turn, else: %{}
 
     %{
-      turn_id: to_string(turn[:turn_id] || turn["turn_id"] || "turn-#{System.unique_integer([:positive])}"),
+      turn_id:
+        to_string(
+          turn[:turn_id] || turn["turn_id"] || "turn-#{System.unique_integer([:positive])}"
+        ),
       text: to_string(turn[:text] || turn["text"] || ""),
       settings: turn[:settings] || turn["settings"] || %{},
       model: turn[:model] || turn["model"]
@@ -543,13 +607,23 @@ defmodule OptimalSystemAgent.Harness.Adapters.OpenCode do
     permission =
       cond do
         mode == "plan" ->
-          %{"edit" => "deny", "bash" => "ask", "webfetch" => "ask", "external_directory" => "deny"}
+          %{
+            "edit" => "deny",
+            "bash" => "ask",
+            "webfetch" => "ask",
+            "external_directory" => "deny"
+          }
 
         autonomy == "off" ->
           %{"edit" => "ask", "bash" => "ask", "webfetch" => "ask", "external_directory" => "ask"}
 
         autonomy == "high" ->
-          %{"edit" => "allow", "bash" => "allow", "webfetch" => "allow", "external_directory" => "allow"}
+          %{
+            "edit" => "allow",
+            "bash" => "allow",
+            "webfetch" => "allow",
+            "external_directory" => "allow"
+          }
 
         autonomy == "medium" ->
           bash =
@@ -558,10 +632,20 @@ defmodule OptimalSystemAgent.Harness.Adapters.OpenCode do
               Map.new(@irreversible_commands, fn pattern -> {pattern, "ask"} end)
             )
 
-          %{"edit" => "allow", "bash" => bash, "webfetch" => "allow", "external_directory" => "ask"}
+          %{
+            "edit" => "allow",
+            "bash" => bash,
+            "webfetch" => "allow",
+            "external_directory" => "ask"
+          }
 
         true ->
-          %{"edit" => "allow", "bash" => "ask", "webfetch" => "ask", "external_directory" => "ask"}
+          %{
+            "edit" => "allow",
+            "bash" => "ask",
+            "webfetch" => "ask",
+            "external_directory" => "ask"
+          }
       end
 
     Jason.encode!(%{

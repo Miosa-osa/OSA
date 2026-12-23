@@ -73,10 +73,17 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex do
   @impl true
   def session_exists?(native_session_id, cwd, options \\ []) do
     case Keyword.get(options, :session_exists) do
-      fun when is_function(fun, 2) -> fun.(native_session_id, cwd)
-      fun when is_function(fun, 1) -> fun.(native_session_id)
+      fun when is_function(fun, 2) ->
+        fun.(native_session_id, cwd)
+
+      fun when is_function(fun, 1) ->
+        fun.(native_session_id)
+
       _ ->
-        home = Keyword.get(options, :codex_home) || System.get_env("CODEX_HOME") || Path.join(System.user_home!(), ".codex")
+        home =
+          Keyword.get(options, :codex_home) || System.get_env("CODEX_HOME") ||
+            Path.join(System.user_home!(), ".codex")
+
         pattern = Path.join([home, "sessions", "**", "*#{native_session_id}*"])
         Path.wildcard(pattern) != []
     end
@@ -183,7 +190,11 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex do
   end
 
   def handle_call({:rpc_notify, method, params}, _from, state) do
-    line = if is_nil(params), do: Rpc.encode_notification(method), else: Rpc.encode_notification(method, params)
+    line =
+      if is_nil(params),
+        do: Rpc.encode_notification(method),
+        else: Rpc.encode_notification(method, params)
+
     ChildProcess.send_line(state.child, line)
     {:reply, :ok, state}
   end
@@ -226,7 +237,8 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex do
   end
 
   def handle_info({:codex_handshake_done, {:error, reason}}, state) do
-    {:noreply, end_turn(state, %{status: :failed, error: "Codex handshake failed: #{inspect(reason)}"})}
+    {:noreply,
+     end_turn(state, %{status: :failed, error: "Codex handshake failed: #{inspect(reason)}"})}
   end
 
   def handle_info({:harness_child, child, {:line, line}}, %{child: child} = state) do
@@ -236,9 +248,17 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex do
   def handle_info({:harness_child, child, {:exit, status}}, %{child: child} = state) do
     outcome =
       case state.turn do
-        %{interrupted: true} -> %{status: :cancelled, error: nil}
-        nil -> nil
-        _ -> %{status: :failed, error: "codex app-server exited before finishing (#{inspect(status)})"}
+        %{interrupted: true} ->
+          %{status: :cancelled, error: nil}
+
+        nil ->
+          nil
+
+        _ ->
+          %{
+            status: :failed,
+            error: "codex app-server exited before finishing (#{inspect(status)})"
+          }
       end
 
     state = %{state | child: nil}
@@ -360,8 +380,12 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex do
 
   defp sandbox_policy(sandbox) do
     case sandbox do
-      "read-only" -> %{"type" => "readOnly", "networkAccess" => false}
-      "danger-full-access" -> %{"type" => "dangerFullAccess"}
+      "read-only" ->
+        %{"type" => "readOnly", "networkAccess" => false}
+
+      "danger-full-access" ->
+        %{"type" => "dangerFullAccess"}
+
       _ ->
         %{
           "type" => "workspaceWrite",
@@ -384,7 +408,11 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex do
         "approvalPolicy" => approval,
         "sandboxPolicy" => sandbox_policy(sandbox)
       }
-      |> then(fn p -> if is_binary(turn.model) and turn.model != "", do: Map.put(p, "model", turn.model), else: p end)
+      |> then(fn p ->
+        if is_binary(turn.model) and turn.model != "",
+          do: Map.put(p, "model", turn.model),
+          else: p
+      end)
 
     {id, line, rpc} = Rpc.request(state.rpc, "turn/start", params)
     ChildProcess.send_line(state.child, line)
@@ -393,7 +421,11 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex do
   end
 
   defp send_interrupt(state, turn) do
-    params = %{"threadId" => state.thread_id || "", "turnId" => turn.codex_turn_id || turn.turn_id}
+    params = %{
+      "threadId" => state.thread_id || "",
+      "turnId" => turn.codex_turn_id || turn.turn_id
+    }
+
     {_id, line, rpc} = Rpc.request(state.rpc, "turn/interrupt", params)
     ChildProcess.send_line(state.child, line)
     rpc
@@ -422,7 +454,12 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex do
 
   defp handle_notification("turn/started", params, state) do
     turn_id = get_in(params, ["turn", "id"])
-    state = if is_binary(turn_id) and state.turn, do: %{state | turn: %{state.turn | codex_turn_id: turn_id}}, else: state
+
+    state =
+      if is_binary(turn_id) and state.turn,
+        do: %{state | turn: %{state.turn | codex_turn_id: turn_id}},
+        else: state
+
     state
   end
 
@@ -501,7 +538,12 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex do
 
       {{:turn_start, _turn_id}, pending} ->
         state = %{state | rpc: %{state.rpc | pending: pending}}
-        message = if is_map(error), do: error["message"] || "Codex rejected turn/start", else: inspect(error)
+
+        message =
+          if is_map(error),
+            do: error["message"] || "Codex rejected turn/start",
+            else: inspect(error)
+
         end_turn(state, %{status: :failed, error: message})
     end
   end
@@ -518,7 +560,10 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex do
     turn = if is_map(turn), do: turn, else: %{}
 
     %{
-      turn_id: to_string(turn[:turn_id] || turn["turn_id"] || "turn-#{System.unique_integer([:positive])}"),
+      turn_id:
+        to_string(
+          turn[:turn_id] || turn["turn_id"] || "turn-#{System.unique_integer([:positive])}"
+        ),
       text: to_string(turn[:text] || turn["text"] || ""),
       settings: turn[:settings] || turn["settings"] || %{},
       model: turn[:model] || turn["model"]

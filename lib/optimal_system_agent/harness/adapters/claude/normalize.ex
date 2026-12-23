@@ -35,19 +35,45 @@ defmodule OptimalSystemAgent.Harness.Adapters.Claude.Normalize do
     field = fn key -> str(input[key]) end
 
     case name do
-      "Bash" -> {"Ran", field.("command")}
-      "Read" -> {"Read", field.("file_path")}
-      "Write" -> {"Wrote", field.("file_path")}
-      "Edit" -> {"Edited", field.("file_path")}
-      "MultiEdit" -> {"Edited", field.("file_path")}
-      "NotebookEdit" -> {"Edited", field.("notebook_path")}
-      "Glob" -> {"Listed", field.("pattern")}
-      "Grep" -> {"Searched", field.("pattern")}
-      "WebFetch" -> {"Fetched", field.("url")}
-      "WebSearch" -> {"Searched the web", field.("query")}
-      "Skill" -> {"Used skill", field.("skill")}
-      "Task" -> {"Delegated", field.("description")}
-      "Agent" -> {"Delegated", field.("description")}
+      "Bash" ->
+        {"Ran", field.("command")}
+
+      "Read" ->
+        {"Read", field.("file_path")}
+
+      "Write" ->
+        {"Wrote", field.("file_path")}
+
+      "Edit" ->
+        {"Edited", field.("file_path")}
+
+      "MultiEdit" ->
+        {"Edited", field.("file_path")}
+
+      "NotebookEdit" ->
+        {"Edited", field.("notebook_path")}
+
+      "Glob" ->
+        {"Listed", field.("pattern")}
+
+      "Grep" ->
+        {"Searched", field.("pattern")}
+
+      "WebFetch" ->
+        {"Fetched", field.("url")}
+
+      "WebSearch" ->
+        {"Searched the web", field.("query")}
+
+      "Skill" ->
+        {"Used skill", field.("skill")}
+
+      "Task" ->
+        {"Delegated", field.("description")}
+
+      "Agent" ->
+        {"Delegated", field.("description")}
+
       _ ->
         case Regex.run(~r/^mcp__(.+?)__(.+)$/u, name) do
           [_, server, tool] -> {tool, server}
@@ -102,9 +128,13 @@ defmodule OptimalSystemAgent.Harness.Adapters.Claude.Normalize do
 
             item =
               Protocol.tool_call(
-                (held && held.item["id"]) || (if tool_id != "", do: tool_id, else: "delegate:claude:#{id}"),
+                (held && held.item["id"]) ||
+                  if(tool_id != "", do: tool_id, else: "delegate:claude:#{id}"),
                 "Delegated",
-                if(str(message["description"]) != "", do: str(message["description"]), else: (call && call.item["target"]) || "Delegated task"),
+                if(str(message["description"]) != "",
+                  do: str(message["description"]),
+                  else: (call && call.item["target"]) || "Delegated task"
+                ),
                 "running",
                 nil,
                 []
@@ -120,7 +150,11 @@ defmodule OptimalSystemAgent.Harness.Adapters.Claude.Normalize do
             state = %{
               state
               | agent_tasks: Map.put(state.agent_tasks, id, task),
-                task_by_tool: if(tool_id != "", do: Map.put(state.task_by_tool, tool_id, id), else: state.task_by_tool)
+                task_by_tool:
+                  if(tool_id != "",
+                    do: Map.put(state.task_by_tool, tool_id, id),
+                    else: state.task_by_tool
+                  )
             }
 
             {[%{type: :item, item: item}], state}
@@ -159,7 +193,8 @@ defmodule OptimalSystemAgent.Harness.Adapters.Claude.Normalize do
 
             status =
               cond do
-                message["subtype"] == "task_progress" and held.item["status"] == "running" and summary != "" ->
+                message["subtype"] == "task_progress" and held.item["status"] == "running" and
+                    summary != "" ->
                   "running"
 
                 message["subtype"] == "task_notification" ->
@@ -180,9 +215,13 @@ defmodule OptimalSystemAgent.Harness.Adapters.Claude.Normalize do
               item = %{
                 held.item
                 | "status" => status,
-                  "durationMs" => if(status == "running", do: nil, else: state.now.() - held.started_at),
+                  "durationMs" =>
+                    if(status == "running", do: nil, else: state.now.() - held.started_at),
                   "content" =>
-                    if(summary != "", do: [Protocol.tool_content_text(clip(summary))], else: held.item["content"])
+                    if(summary != "",
+                      do: [Protocol.tool_content_text(clip(summary))],
+                      else: held.item["content"]
+                    )
               }
 
               state = %{
@@ -334,7 +373,11 @@ defmodule OptimalSystemAgent.Harness.Adapters.Claude.Normalize do
         [
           %{
             type: :item,
-            item: Protocol.error("#{if message_id != "", do: message_id, else: state.now.()}:error", error_text(message["error"]))
+            item:
+              Protocol.error(
+                "#{if message_id != "", do: message_id, else: state.now.()}:error",
+                error_text(message["error"])
+              )
           }
         ]
       else
@@ -401,9 +444,9 @@ defmodule OptimalSystemAgent.Harness.Adapters.Claude.Normalize do
           |> Enum.with_index()
           |> Enum.map(fn {todo, i} ->
             title =
-              str(todo["content"]) != "" and str(todo["content"]) ||
-                str(todo["title"]) != "" and str(todo["title"]) ||
-                str(todo["step"]) != "" and str(todo["step"]) ||
+              (str(todo["content"]) != "" and str(todo["content"])) ||
+                (str(todo["title"]) != "" and str(todo["title"])) ||
+                (str(todo["step"]) != "" and str(todo["step"])) ||
                 str(todo["activeForm"])
 
             base = %{
@@ -459,7 +502,8 @@ defmodule OptimalSystemAgent.Harness.Adapters.Claude.Normalize do
                   tool.item
                   | "status" => if(failed, do: "failed", else: "done"),
                     "durationMs" => st.now.() - tool.started_at,
-                    "content" => tool_content(tool.name, tool.input, result_text(block["content"]), failed)
+                    "content" =>
+                      tool_content(tool.name, tool.input, result_text(block["content"]), failed)
                 }
 
                 st = %{st | tools: Map.delete(st.tools, tool_id)}
@@ -497,7 +541,11 @@ defmodule OptimalSystemAgent.Harness.Adapters.Claude.Normalize do
       |> Enum.map(fn {_id, tool} ->
         %{
           type: :item,
-          item: %{tool.item | "status" => "stopped", "durationMs" => state.now.() - tool.started_at}
+          item: %{
+            tool.item
+            | "status" => "stopped",
+              "durationMs" => state.now.() - tool.started_at
+          }
         }
       end)
 
@@ -555,7 +603,11 @@ defmodule OptimalSystemAgent.Harness.Adapters.Claude.Normalize do
 
     if usage do
       parts =
-        [usage["input_tokens"], usage["cache_read_input_tokens"], usage["cache_creation_input_tokens"]]
+        [
+          usage["input_tokens"],
+          usage["cache_read_input_tokens"],
+          usage["cache_creation_input_tokens"]
+        ]
         |> Enum.filter(&(is_integer(&1) and &1 >= 0))
 
       if parts == [], do: nil, else: Enum.sum(parts)
@@ -565,7 +617,8 @@ defmodule OptimalSystemAgent.Harness.Adapters.Claude.Normalize do
   end
 
   @error_text %{
-    "authentication_failed" => "Claude Code is not signed in. Run `claude` in a terminal and log in.",
+    "authentication_failed" =>
+      "Claude Code is not signed in. Run `claude` in a terminal and log in.",
     "billing_error" => "Claude Code reported a billing problem with this account.",
     "rate_limit" => "Claude Code hit a usage limit. Try again later.",
     "overloaded" => "Claude is overloaded right now. Try again shortly."

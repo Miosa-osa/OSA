@@ -57,7 +57,8 @@ defmodule OptimalSystemAgent.Harness.Bench.RollingContext do
       if is_map(cr) do
         max(
           Map.get(telemetry, :input_tokens, 0),
-          num_or_zero(get_field(cr, :used_tokens)) |> max(num_or_zero(get_field(cr, :input_tokens)))
+          num_or_zero(get_field(cr, :used_tokens))
+          |> max(num_or_zero(get_field(cr, :input_tokens)))
         )
       else
         Map.get(telemetry, :input_tokens, 0)
@@ -66,12 +67,16 @@ defmodule OptimalSystemAgent.Harness.Bench.RollingContext do
     compactions =
       if is_map(cr) do
         c = num_or_zero(get_field(cr, :compactions))
-        if c > 0, do: max(Map.get(telemetry, :compactions, 0), c), else: Map.get(telemetry, :compactions, 0)
+
+        if c > 0,
+          do: max(Map.get(telemetry, :compactions, 0), c),
+          else: Map.get(telemetry, :compactions, 0)
       else
         Map.get(telemetry, :compactions, 0)
       end
 
-    compactions = if Regex.match?(~r/context compacted/iu, text), do: compactions + 1, else: compactions
+    compactions =
+      if Regex.match?(~r/context compacted/iu, text), do: compactions + 1, else: compactions
 
     if input_tokens == Map.get(telemetry, :input_tokens) and
          compactions == Map.get(telemetry, :compactions) do
@@ -248,7 +253,9 @@ defmodule OptimalSystemAgent.Harness.Bench.RollingContext do
 
               {end_pos, 3} ->
                 body = binary_part(body_rest, 0, end_pos)
-                after_text = binary_part(body_rest, end_pos + 3, byte_size(body_rest) - end_pos - 3)
+
+                after_text =
+                  binary_part(body_rest, end_pos + 3, byte_size(body_rest) - end_pos - 3)
 
                 replacement =
                   if String.length(body) <= @large_fenced_block_chars do

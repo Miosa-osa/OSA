@@ -147,7 +147,13 @@ defmodule OptimalSystemAgent.Harness.Protocol do
   end
 
   @doc "True when `envelope` has the minimum required shape."
-  def valid_envelope?(%{"v" => 1, "sessionId" => sid, "cursor" => %{"epoch" => e, "seq" => s}, "ts" => ts, "event" => %{"type" => t}})
+  def valid_envelope?(%{
+        "v" => 1,
+        "sessionId" => sid,
+        "cursor" => %{"epoch" => e, "seq" => s},
+        "ts" => ts,
+        "event" => %{"type" => t}
+      })
       when is_binary(sid) and is_integer(e) and is_integer(s) and is_number(ts) and is_binary(t),
       do: true
 
@@ -267,8 +273,11 @@ defmodule OptimalSystemAgent.Harness.Protocol do
   def adapter_event_to_journal(%{type: :delta, item_id: item_id, text: text}, turn_id),
     do: {:ok, delta_event(turn_id, item_id, text)}
 
-  def adapter_event_to_journal(%{type: :reasoning_clamped, model: model, requested: requested, applied: applied}, _turn_id),
-    do: {:ok, notice_event("reasoning_clamped", model, requested, applied)}
+  def adapter_event_to_journal(
+        %{type: :reasoning_clamped, model: model, requested: requested, applied: applied},
+        _turn_id
+      ),
+      do: {:ok, notice_event("reasoning_clamped", model, requested, applied)}
 
   def adapter_event_to_journal(%{type: :turn_settled, outcome: outcome}, _turn_id),
     do: {:ignore, outcome}

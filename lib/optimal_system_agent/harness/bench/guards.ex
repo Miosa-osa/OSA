@@ -20,7 +20,15 @@ defmodule OptimalSystemAgent.Harness.Bench.Guards do
            )
 
   @stub_tree [
-    %{role: "button", name: "Export", x: 1180, y: 72, width: 88, height: 32, actions: ["AXPress"]},
+    %{
+      role: "button",
+      name: "Export",
+      x: 1180,
+      y: 72,
+      width: 88,
+      height: 32,
+      actions: ["AXPress"]
+    },
     %{role: "button", name: "Settings", x: 120, y: 80, width: 64, height: 28},
     %{role: "statictext", name: "Ready", x: 20, y: 20, width: 100, height: 20},
     %{role: "textfield", name: "Message", x: 300, y: 700, width: 400, height: 32}

@@ -70,7 +70,9 @@ defmodule OptimalSystemAgent.ComputerUseBench.CuBenchTest do
     end
 
     test "result document round-trips through Bench.Report", %{doc: doc} do
-      dir = Path.join(System.tmp_dir!(), "osa-cu-bench-report-#{System.unique_integer([:positive])}")
+      dir =
+        Path.join(System.tmp_dir!(), "osa-cu-bench-report-#{System.unique_integer([:positive])}")
+
       on_exit(fn -> File.rm_rf(dir) end)
       path = Path.join(dir, "cu.json")
 
@@ -105,7 +107,10 @@ defmodule OptimalSystemAgent.ComputerUseBench.CuBenchTest do
       cap = baseline["guards"]["prefix_tokens_max"]
 
       assert prefix.approx_tokens == div(prefix.total_chars + 3, 4)
-      assert prefix.approx_tokens <= cap, "prefix ~#{prefix.approx_tokens} tokens exceeds cap #{cap}"
+
+      assert prefix.approx_tokens <= cap,
+             "prefix ~#{prefix.approx_tokens} tokens exceeds cap #{cap}"
+
       assert prefix.prompt_chars > 0 and prefix.schema_chars > 0
     end
 
@@ -125,11 +130,21 @@ defmodule OptimalSystemAgent.ComputerUseBench.CuBenchTest do
       prefix = Guards.prefix_report()
       latency = %{p50: 1.0, p95: 10.0, max: 20.0}
 
-      {ok, checks} = Guards.check(prefix, latency, %{"prefix_tokens_max" => 1, "action_latency_p95_ms_max" => 1.0})
+      {ok, checks} =
+        Guards.check(prefix, latency, %{
+          "prefix_tokens_max" => 1,
+          "action_latency_p95_ms_max" => 1.0
+        })
+
       refute ok
       assert Enum.count(checks, &(not &1.pass)) == 2
 
-      {ok2, _} = Guards.check(prefix, latency, %{"prefix_tokens_max" => 10_000, "action_latency_p95_ms_max" => 100.0})
+      {ok2, _} =
+        Guards.check(prefix, latency, %{
+          "prefix_tokens_max" => 10_000,
+          "action_latency_p95_ms_max" => 100.0
+        })
+
       assert ok2
     end
 
@@ -145,7 +160,10 @@ defmodule OptimalSystemAgent.ComputerUseBench.CuBenchTest do
   end
 
   defp task_prompt(row) do
-    task = CuBench.load_tasks(Path.join(CuBench.default_root(), "tasks")) |> Enum.find(&(&1.id == row.id))
+    task =
+      CuBench.load_tasks(Path.join(CuBench.default_root(), "tasks"))
+      |> Enum.find(&(&1.id == row.id))
+
     task.prompt
   end
 end

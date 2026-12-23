@@ -201,7 +201,8 @@ defmodule OptimalSystemAgent.Harness.Adapters.OpenCode.Normalize do
             |> Enum.with_index()
             |> Enum.map(fn {t, i} ->
               %{
-                "id" => if(is_binary(t["id"]) and t["id"] != "", do: t["id"], else: to_string(i + 1)),
+                "id" =>
+                  if(is_binary(t["id"]) and t["id"] != "", do: t["id"], else: to_string(i + 1)),
                 "title" => t["content"] || t["title"] || t["step"] || "",
                 "status" => todo_status(t["status"] || "pending")
               }
@@ -229,9 +230,14 @@ defmodule OptimalSystemAgent.Harness.Adapters.OpenCode.Normalize do
 
     status =
       case state["status"] do
-        "completed" -> "done"
-        "error" -> if Regex.match?(~r/abort/iu, state["error"] || ""), do: "stopped", else: "failed"
-        _ -> "running"
+        "completed" ->
+          "done"
+
+        "error" ->
+          if Regex.match?(~r/abort/iu, state["error"] || ""), do: "stopped", else: "failed"
+
+        _ ->
+          "running"
       end
 
     duration_ms =
@@ -241,7 +247,9 @@ defmodule OptimalSystemAgent.Harness.Adapters.OpenCode.Normalize do
       end
 
     output = state["output"] || state["error"] || ""
-    text_content = if output != "", do: [Protocol.tool_content_text(tail(output, @max_output))], else: []
+
+    text_content =
+      if output != "", do: [Protocol.tool_content_text(tail(output, @max_output))], else: []
 
     call = fn verb, target, content ->
       Protocol.tool_call(id, verb, target, status, duration_ms, content)

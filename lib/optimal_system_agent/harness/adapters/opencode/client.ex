@@ -8,7 +8,12 @@ defmodule OptimalSystemAgent.Harness.Adapters.OpenCode.Client do
   """
 
   @callback start(options :: map()) :: {:ok, term()} | {:error, term()}
-  @callback request(client :: term(), method :: String.t(), path :: String.t(), body :: term() | nil) ::
+  @callback request(
+              client :: term(),
+              method :: String.t(),
+              path :: String.t(),
+              body :: term() | nil
+            ) ::
               {:ok, term()} | {:error, term()}
   @callback subscribe(client :: term(), pid :: pid()) :: :ok
   @callback close(client :: term()) :: :ok
@@ -60,8 +65,12 @@ defmodule OptimalSystemAgent.Harness.Adapters.OpenCode.Client do
       case Req.request(opts) do
         {:ok, %Req.Response{status: status, body: resp_body}} when status in 200..299 ->
           cond do
-            is_nil(resp_body) or resp_body == "" -> {:ok, nil}
-            is_map(resp_body) or is_list(resp_body) -> {:ok, resp_body}
+            is_nil(resp_body) or resp_body == "" ->
+              {:ok, nil}
+
+            is_map(resp_body) or is_list(resp_body) ->
+              {:ok, resp_body}
+
             is_binary(resp_body) ->
               case Jason.decode(resp_body) do
                 {:ok, decoded} -> {:ok, decoded}
@@ -73,7 +82,8 @@ defmodule OptimalSystemAgent.Harness.Adapters.OpenCode.Client do
           end
 
         {:ok, %Req.Response{status: status, body: resp_body}} ->
-          {:error, "OpenCode #{method} #{path}: #{status} #{inspect(resp_body) |> String.slice(0, 200)}"}
+          {:error,
+           "OpenCode #{method} #{path}: #{status} #{inspect(resp_body) |> String.slice(0, 200)}"}
 
         {:error, reason} ->
           {:error, "OpenCode #{method} #{path}: #{Exception.message(reason)}"}

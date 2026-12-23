@@ -118,7 +118,9 @@ defmodule OptimalSystemAgent.ComputerUseBench.SkyBenchTest do
         %{kind: "agent_message", text: "second reply"}
       ]
 
-      seed = RollingContext.build_rolling_context(transcript, "now", max_messages: 2, max_chars: 200)
+      seed =
+        RollingContext.build_rolling_context(transcript, "now", max_messages: 2, max_chars: 200)
+
       assert seed =~ "<sky_recent_context>"
       assert seed =~ "second request"
       assert seed =~ "now"

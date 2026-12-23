@@ -55,7 +55,6 @@ defmodule OptimalSystemAgent.Agent.Loop.ReactLoop do
   alias OptimalSystemAgent.Agent.FastPath
   alias OptimalSystemAgent.Agent.Cancellation
   alias OptimalSystemAgent.Providers.StopReason
-  alias OptimalSystemAgent.Providers.StepRouter
 
   @cancel_table :osa_cancel_flags
 

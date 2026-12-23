@@ -83,10 +83,15 @@ defmodule OptimalSystemAgent.Harness.DelegateToolTest do
     """)
   end
 
-  test "delegates to claude in an isolated worktree and returns the result", %{base: base, repo: repo, root: root} do
+  test "delegates to claude in an isolated worktree and returns the result", %{
+    base: base,
+    repo: repo,
+    root: root
+  } do
     configure_claude(base, simple_script(base))
 
-    assert {:ok, text} = HarnessDelegate.execute(%{"harness" => "claude", "task" => "Say hi", "cwd" => repo})
+    assert {:ok, text} =
+             HarnessDelegate.execute(%{"harness" => "claude", "task" => "Say hi", "cwd" => repo})
 
     assert text =~ "Harness claude completed"
     assert text =~ "worktree"
@@ -103,9 +108,16 @@ defmodule OptimalSystemAgent.Harness.DelegateToolTest do
     configure_claude(base, simple_script(base))
 
     assert {:ok, text} =
-             HarnessDelegate.execute(%{"harness" => "claude", "task" => "Say hi", "cwd" => repo, "worktree" => false})
+             HarnessDelegate.execute(%{
+               "harness" => "claude",
+               "task" => "Say hi",
+               "cwd" => repo,
+               "worktree" => false
+             })
 
-    assert text =~ "in place at #{Path.expand(repo)}" or text =~ "in place at #{OptimalSystemAgent.Harness.Resume.normalize_path(repo)}"
+    assert text =~ "in place at #{Path.expand(repo)}" or
+             text =~ "in place at #{OptimalSystemAgent.Harness.Resume.normalize_path(repo)}"
+
     assert WorktreeManager.list(root) == []
   end
 
@@ -157,20 +169,37 @@ defmodule OptimalSystemAgent.Harness.DelegateToolTest do
     configure_claude(base, fake, %{"RESP_LOG" => log})
 
     assert {:ok, text} =
-             HarnessDelegate.execute(%{"harness" => "claude", "task" => "run it", "cwd" => repo, "worktree" => false})
+             HarnessDelegate.execute(%{
+               "harness" => "claude",
+               "task" => "run it",
+               "cwd" => repo,
+               "worktree" => false
+             })
 
     assert text =~ "Headless deny handled"
     assert File.read!(log) =~ "deny"
   end
 
   test "validation rejects bad inputs" do
-    assert {:error, msg, _} = HarnessDelegate.validate_input(%{"harness" => "nope", "task" => "x"}, UseContext.empty())
+    assert {:error, msg, _} =
+             HarnessDelegate.validate_input(
+               %{"harness" => "nope", "task" => "x"},
+               UseContext.empty()
+             )
+
     assert msg =~ "harness must be"
 
-    assert {:error, msg2, _} = HarnessDelegate.validate_input(%{"harness" => "claude"}, UseContext.empty())
+    assert {:error, msg2, _} =
+             HarnessDelegate.validate_input(%{"harness" => "claude"}, UseContext.empty())
+
     assert msg2 =~ "task is required"
 
-    assert {:error, msg3, _} = HarnessDelegate.validate_input(%{"harness" => "claude", "task" => "x", "timeout_s" => 0}, UseContext.empty())
+    assert {:error, msg3, _} =
+             HarnessDelegate.validate_input(
+               %{"harness" => "claude", "task" => "x", "timeout_s" => 0},
+               UseContext.empty()
+             )
+
     assert msg3 =~ "timeout_s"
   end
 

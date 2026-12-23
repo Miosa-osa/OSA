@@ -51,7 +51,8 @@ defmodule OptimalSystemAgent.Harness.Bench.CLI do
           end
         end
 
-      {cu_ok, cu_lines, cu_extra} = maybe_run_cu(opts[:cu] == true, opts[:baseline] || Suite.baseline_path())
+      {cu_ok, cu_lines, cu_extra} =
+        maybe_run_cu(opts[:cu] == true, opts[:baseline] || Suite.baseline_path())
 
       ok = result.ok and baseline_ok and cu_ok
 
@@ -77,10 +78,11 @@ defmodule OptimalSystemAgent.Harness.Bench.CLI do
   defp maybe_run_cu(false, _baseline_path), do: {true, [], %{}}
 
   defp maybe_run_cu(true, baseline_path) do
-    baseline = case Suite.load_baseline(baseline_path) do
-      {:ok, b} -> b
-      _ -> %{}
-    end
+    baseline =
+      case Suite.load_baseline(baseline_path) do
+        {:ok, b} -> b
+        _ -> %{}
+      end
 
     guards_cfg = baseline["guards"] || %{}
 
@@ -88,7 +90,11 @@ defmodule OptimalSystemAgent.Harness.Bench.CLI do
       {:ok, doc} ->
         {guards_ok, guard_report} = Guards.run(guards_cfg)
         expected = baseline["cu_bench"] || %{}
-        base_ok = doc.cu_summary.passed >= (expected["passed"] || 0) and doc.cu_summary.tasks >= (expected["tasks"] || 0)
+
+        base_ok =
+          doc.cu_summary.passed >= (expected["passed"] || 0) and
+            doc.cu_summary.tasks >= (expected["tasks"] || 0)
+
         cu_ok = doc.cu_summary.passed == doc.cu_summary.tasks and guards_ok and base_ok
 
         guard_lines =

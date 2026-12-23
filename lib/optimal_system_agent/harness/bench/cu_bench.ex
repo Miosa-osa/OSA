@@ -180,7 +180,12 @@ defmodule OptimalSystemAgent.Harness.Bench.CuBench do
   @doc "Run one task map and return its scored row."
   @spec run_task(map(), keyword()) :: map()
   def run_task(task, opts \\ []) do
-    tmp = Path.join(System.tmp_dir!(), "osa-cu-bench-#{task.id}-#{System.unique_integer([:positive])}")
+    tmp =
+      Path.join(
+        System.tmp_dir!(),
+        "osa-cu-bench-#{task.id}-#{System.unique_integer([:positive])}"
+      )
+
     File.mkdir_p!(tmp)
     screenshot_path = Path.join(tmp, "screen.png")
     File.write!(screenshot_path, @png_1x1)
@@ -296,7 +301,11 @@ defmodule OptimalSystemAgent.Harness.Bench.CuBench do
             _ -> 0
           end
 
-        %{state | screenshot_bytes: state.screenshot_bytes + bytes, screenshots: state.screenshots + 1}
+        %{
+          state
+          | screenshot_bytes: state.screenshot_bytes + bytes,
+            screenshots: state.screenshots + 1
+        }
 
       {:ok, _} ->
         state
@@ -310,7 +319,11 @@ defmodule OptimalSystemAgent.Harness.Bench.CuBench do
   end
 
   defp execute_call({name, _params}, _server, state) do
-    %{state | errors: state.errors ++ [%{action: to_string(name), reason: "unsupported tool in CU bench"}]}
+    %{
+      state
+      | errors:
+          state.errors ++ [%{action: to_string(name), reason: "unsupported tool in CU bench"}]
+    }
   end
 
   defp stop_server(server) do
@@ -348,7 +361,8 @@ defmodule OptimalSystemAgent.Harness.Bench.CuBench do
     {ok, "answer=#{inspect(state.answer)}"}
   end
 
-  defp check(:tool_calls, n, state), do: {state.tool_calls == n, "tool_calls=#{state.tool_calls} expected=#{n}"}
+  defp check(:tool_calls, n, state),
+    do: {state.tool_calls == n, "tool_calls=#{state.tool_calls} expected=#{n}"}
 
   defp check(:min_tool_calls, n, state),
     do: {state.tool_calls >= n, "tool_calls=#{state.tool_calls} min=#{n}"}
@@ -375,7 +389,10 @@ defmodule OptimalSystemAgent.Harness.Bench.CuBench do
     {ok, "errors=#{inspect(state.errors)}"}
   end
 
-  defp check(other, expected, state), do: {false, "unknown check #{inspect(other)}=#{inspect(expected)} state=#{inspect(Map.take(state, [:tool_calls, :errors]))}"}
+  defp check(other, expected, state),
+    do:
+      {false,
+       "unknown check #{inspect(other)}=#{inspect(expected)} state=#{inspect(Map.take(state, [:tool_calls, :errors]))}"}
 
   defp error_summary([]), do: nil
 

@@ -63,7 +63,13 @@ defmodule OptimalSystemAgent.Harness.WorktreeManager do
     :ok
   end
 
-  defp remember(root, %{path: path, workspace_path: workspace_path, branch: branch}, kind, pinned, scope) do
+  defp remember(
+         root,
+         %{path: path, workspace_path: workspace_path, branch: branch},
+         kind,
+         pinned,
+         scope
+       ) do
     path = Resume.normalize_path(Path.expand(path))
     workspace_path = Resume.normalize_path(Path.expand(workspace_path))
     now = System.system_time(:millisecond)
@@ -102,7 +108,8 @@ defmodule OptimalSystemAgent.Harness.WorktreeManager do
   `:max_ephemeral`.
   """
   @spec ensure(String.t(), String.t(), keyword()) ::
-          {:ok, %{path: String.t(), branch: String.t(), created: boolean()}} | {:error, String.t()}
+          {:ok, %{path: String.t(), branch: String.t(), created: boolean()}}
+          | {:error, String.t()}
   def ensure(repo_dir, branch, opts \\ []) when is_binary(repo_dir) and is_binary(branch) do
     repo_dir = Resume.normalize_path(Path.expand(repo_dir))
     root = Keyword.get(opts, :root, default_root())
@@ -130,7 +137,8 @@ defmodule OptimalSystemAgent.Harness.WorktreeManager do
           Enum.find(matching, fn w -> File.exists?(w.path) end) ||
             (
               Enum.each(matching, fn gone ->
-                _ = Git.cmd(["worktree", "remove", gone.path], cd: repo_dir, stderr_to_stdout: true)
+                _ =
+                  Git.cmd(["worktree", "remove", gone.path], cd: repo_dir, stderr_to_stdout: true)
               end)
 
               nil
@@ -138,7 +146,14 @@ defmodule OptimalSystemAgent.Harness.WorktreeManager do
 
         cond do
           existing && Resume.normalize_path(existing.path) != repo_dir ->
-            remember(root, %{path: existing.path, workspace_path: repo_dir, branch: branch}, kind, pinned, scope)
+            remember(
+              root,
+              %{path: existing.path, workspace_path: repo_dir, branch: branch},
+              kind,
+              pinned,
+              scope
+            )
+
             prune_ephemeral(root, repo_dir, opts)
             {:ok, %{path: existing.path, branch: branch, created: false}}
 
@@ -154,9 +169,21 @@ defmodule OptimalSystemAgent.Harness.WorktreeManager do
               id = branch_slug(branch)
               ref = Keyword.get(opts, :base_branch) || "HEAD"
 
-              case FastWorktree.create(id, repo_dir: repo_dir, branch: branch, ref: ref, path: path) do
+              case FastWorktree.create(id,
+                     repo_dir: repo_dir,
+                     branch: branch,
+                     ref: ref,
+                     path: path
+                   ) do
                 {:ok, %{path: created_path, branch: created_branch}} ->
-                  remember(root, %{path: created_path, workspace_path: repo_dir, branch: created_branch}, kind, pinned, scope)
+                  remember(
+                    root,
+                    %{path: created_path, workspace_path: repo_dir, branch: created_branch},
+                    kind,
+                    pinned,
+                    scope
+                  )
+
                   prune_ephemeral(root, repo_dir, opts)
                   {:ok, %{path: created_path, branch: created_branch, created: true}}
 
@@ -282,7 +309,10 @@ defmodule OptimalSystemAgent.Harness.WorktreeManager do
     force = Keyword.get(opts, :force, false) == true
     active = Keyword.get(opts, :is_active, fn _ -> false end)
 
-    st = if File.exists?(path), do: status(path), else: %{blockers: [], branch: record && record["branch"]}
+    st =
+      if File.exists?(path),
+        do: status(path),
+        else: %{blockers: [], branch: record && record["branch"]}
 
     cond do
       is_nil(record) and is_nil(repo_dir) ->
@@ -291,7 +321,7 @@ defmodule OptimalSystemAgent.Harness.WorktreeManager do
       active.(path) ->
         {:error, :active}
 
-      not force and record && record["pinned"] == true ->
+      (not force and record) && record["pinned"] == true ->
         {:error, :pinned}
 
       not force and st.blockers != [] ->

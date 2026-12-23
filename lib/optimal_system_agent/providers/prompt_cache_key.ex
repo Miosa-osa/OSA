@@ -44,7 +44,9 @@ defmodule OptimalSystemAgent.Providers.PromptCacheKey do
   accept one / there is no session identity.
   """
   @spec for_request(keyword(), atom() | String.t() | nil) :: String.t() | nil
-  def for_request(opts, provider \\ nil) when is_list(opts) do
+  def for_request(opts, provider \\ nil)
+
+  def for_request(opts, provider) when is_list(opts) do
     if provider_accepts?(provider) do
       case explicit(opts) || session_identity(opts) do
         key when is_binary(key) and key != "" -> normalize(key)

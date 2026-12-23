@@ -13,7 +13,10 @@ defmodule OptimalSystemAgent.ComputerUseBench.MacosLiveTest do
     test "7-task live macOS execution suite passes" do
       r = Suite.run_live_exec(live: true)
       assert r.total == 7
-      assert r.passed == 7, "task failures: #{inspect(Enum.reject(r.tasks, &(&1.status == :pass)))}"
+
+      assert r.passed == 7,
+             "task failures: #{inspect(Enum.reject(r.tasks, &(&1.status == :pass)))}"
+
       assert r.ok
     end
   else

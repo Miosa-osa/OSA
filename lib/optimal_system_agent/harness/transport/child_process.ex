@@ -175,7 +175,9 @@ defmodule OptimalSystemAgent.Harness.Transport.ChildProcess do
       |> Map.merge(stringify_keys(overrides || %{}))
       |> ensure_utf8_locale()
 
-    Enum.map(merged, fn {k, v} -> {String.to_charlist(to_string(k)), String.to_charlist(to_string(v))} end)
+    Enum.map(merged, fn {k, v} ->
+      {String.to_charlist(to_string(k)), String.to_charlist(to_string(v))}
+    end)
   end
 
   defp stringify_keys(map) when is_map(map) do

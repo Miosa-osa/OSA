@@ -71,7 +71,8 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex.Normalize do
         agent_message_delta(state, params["itemId"], params["delta"])
 
       "item/reasoning/summaryTextDelta" ->
-        {[%{type: :delta, item_id: id(state, params["itemId"]), text: params["delta"] || ""}], state}
+        {[%{type: :delta, item_id: id(state, params["itemId"]), text: params["delta"] || ""}],
+         state}
 
       "turn/plan/updated" ->
         plan = if is_list(params["plan"]), do: params["plan"], else: []
@@ -83,7 +84,11 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex.Normalize do
             %{
               "id" => to_string(i),
               "title" => step["step"] || "",
-              "status" => if(step["status"] == "inProgress", do: "in-progress", else: step["status"] || "pending")
+              "status" =>
+                if(step["status"] == "inProgress",
+                  do: "in-progress",
+                  else: step["status"] || "pending"
+                )
             }
           end)
 
@@ -93,7 +98,8 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex.Normalize do
         if params["willRetry"] == true do
           {[], state}
         else
-          {[emit(Protocol.error("#{state.turn_id}/error", error_text(params["error"] || %{})))], state}
+          {[emit(Protocol.error("#{state.turn_id}/error", error_text(params["error"] || %{})))],
+           state}
         end
 
       _ ->
@@ -169,7 +175,8 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex.Normalize do
     %{
       tool_name: to_string(method),
       summary: "Run #{method}",
-      input_preview: if(is_map(params), do: params |> Jason.encode!() |> String.slice(0, 200), else: nil)
+      input_preview:
+        if(is_map(params), do: params |> Jason.encode!() |> String.slice(0, 200), else: nil)
     }
   end
 
@@ -193,7 +200,9 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex.Normalize do
         {[emit(Protocol.reasoning(id, text))], state}
 
       "plan" ->
-        if completed, do: {[emit(Protocol.plan(id, item["text"] || ""))], state}, else: {[], state}
+        if completed,
+          do: {[emit(Protocol.plan(id, item["text"] || ""))], state},
+          else: {[], state}
 
       "commandExecution" ->
         command = item["command"] || ""
@@ -223,15 +232,29 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex.Normalize do
             Protocol.tool_content_text("#{c["path"]}\n#{c["diff"]}")
           end)
 
-        tool = Protocol.tool_call(id, "Edit", Enum.join(paths, ", "), tool_status(item["status"], nil), nil, content)
+        tool =
+          Protocol.tool_call(
+            id,
+            "Edit",
+            Enum.join(paths, ", "),
+            tool_status(item["status"], nil),
+            nil,
+            content
+          )
+
         {[emit(tool)], state}
 
       "mcpToolCall" ->
         text =
           cond do
-            is_map(item["error"]) and is_binary(item["error"]["message"]) -> item["error"]["message"]
-            is_map(item["result"]) and is_list(item["result"]["content"]) -> mcp_text(item["result"]["content"])
-            true -> ""
+            is_map(item["error"]) and is_binary(item["error"]["message"]) ->
+              item["error"]["message"]
+
+            is_map(item["result"]) and is_list(item["result"]["content"]) ->
+              mcp_text(item["result"]["content"])
+
+            true ->
+              ""
           end
 
         tool =
@@ -263,11 +286,29 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex.Normalize do
         delegate(state, item)
 
       "webSearch" ->
-        tool = Protocol.tool_call(id, "Search", item["query"] || "", if(completed, do: "done", else: "running"), nil, [])
+        tool =
+          Protocol.tool_call(
+            id,
+            "Search",
+            item["query"] || "",
+            if(completed, do: "done", else: "running"),
+            nil,
+            []
+          )
+
         {[emit(tool)], state}
 
       "imageView" ->
-        tool = Protocol.tool_call(id, "View", item["path"] || "", if(completed, do: "done", else: "running"), nil, [])
+        tool =
+          Protocol.tool_call(
+            id,
+            "View",
+            item["path"] || "",
+            if(completed, do: "done", else: "running"),
+            nil,
+            []
+          )
+
         {[emit(tool)], state}
 
       "contextCompaction" ->
@@ -308,7 +349,10 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex.Normalize do
           state
           | pending_agent_messages: MapSet.put(state.pending_agent_messages, id),
             pending_agent_text:
-              if(text != "", do: Map.update(state.pending_agent_text, id, text, &(&1 <> text)), else: state.pending_agent_text)
+              if(text != "",
+                do: Map.update(state.pending_agent_text, id, text, &(&1 <> text)),
+                else: state.pending_agent_text
+              )
         }
 
         {[], state}
@@ -351,7 +395,11 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex.Normalize do
     id = id(state, codex_item_id)
 
     if MapSet.member?(state.emitted_agent_messages, id) do
-      state = %{state | streamed_agent_text: Map.update(state.streamed_agent_text, id, delta, &(&1 <> delta))}
+      state = %{
+        state
+        | streamed_agent_text: Map.update(state.streamed_agent_text, id, delta, &(&1 <> delta))
+      }
+
       {[%{type: :delta, item_id: id, text: delta}], state}
     else
       buffered = Map.get(state.pending_agent_text, id, "") <> delta
@@ -373,7 +421,10 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex.Normalize do
             streamed_agent_text: Map.put(state.streamed_agent_text, id, buffered)
         }
 
-        {[emit(Protocol.agent_message(id, "", true)), %{type: :delta, item_id: id, text: buffered}], state}
+        {[
+           emit(Protocol.agent_message(id, "", true)),
+           %{type: :delta, item_id: id, text: buffered}
+         ], state}
       end
     end
   end
@@ -388,11 +439,14 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex.Normalize do
         prior = Map.get(st.delegations, worker)
         reported = Map.get(states, worker)
 
-        if (not spawned and is_nil(reported)) or (prior && prior["status"] == "done" and item["tool"] == "closeAgent") do
+        if (not spawned and is_nil(reported)) or
+             ((prior && prior["status"] == "done") and item["tool"] == "closeAgent") do
           {events, st}
         else
           raw_status =
-            if is_map(reported), do: reported["status"], else: if(item["status"] == "failed", do: "errored", else: "running")
+            if is_map(reported),
+              do: reported["status"],
+              else: if(item["status"] == "failed", do: "errored", else: "running")
 
           status = delegated_status(raw_status)
 
@@ -401,7 +455,10 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex.Normalize do
           else
             target =
               (prior && prior["target"]) ||
-                (if spawned and is_binary(item["prompt"]) and String.trim(item["prompt"]) != "", do: String.trim(item["prompt"]), else: "") ||
+                if(spawned and is_binary(item["prompt"]) and String.trim(item["prompt"]) != "",
+                  do: String.trim(item["prompt"]),
+                  else: ""
+                ) ||
                 "Delegated task"
 
             message = if is_map(reported), do: reported["message"], else: nil
@@ -470,7 +527,8 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex.Normalize do
         if title == "" do
           []
         else
-          raw_status = to_string(item["status"] || "pending") |> String.trim() |> String.downcase()
+          raw_status =
+            to_string(item["status"] || "pending") |> String.trim() |> String.downcase()
 
           status =
             case raw_status do
@@ -481,7 +539,11 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex.Normalize do
             end
 
           entry = %{
-            "id" => if(is_binary(item["id"]) and String.trim(item["id"]) != "", do: String.trim(item["id"]), else: to_string(i)),
+            "id" =>
+              if(is_binary(item["id"]) and String.trim(item["id"]) != "",
+                do: String.trim(item["id"]),
+                else: to_string(i)
+              ),
             "title" => title,
             "content" => title,
             "status" => status

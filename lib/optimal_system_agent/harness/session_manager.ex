@@ -127,7 +127,8 @@ defmodule OptimalSystemAgent.Harness.SessionManager do
         Application.get_env(:optimal_system_agent, :harness_adapter_options) ||
         %{}
 
-    {:ok, %__MODULE__{root: root, max_concurrent: max_concurrent, adapter_options: adapter_options}}
+    {:ok,
+     %__MODULE__{root: root, max_concurrent: max_concurrent, adapter_options: adapter_options}}
   end
 
   @impl true
@@ -139,7 +140,8 @@ defmodule OptimalSystemAgent.Harness.SessionManager do
         {:reply, {:error, "chat #{chat_id} already has a harness session"}, state}
 
       map_size(state.sessions) >= state.max_concurrent ->
-        {:reply, {:error, "max concurrent harness sessions reached (#{state.max_concurrent})"}, state}
+        {:reply, {:error, "max concurrent harness sessions reached (#{state.max_concurrent})"},
+         state}
 
       true ->
         case do_start_session(state, chat_id, opts) do
@@ -260,7 +262,11 @@ defmodule OptimalSystemAgent.Harness.SessionManager do
 
         live =
           if live.auto_reject_approvals do
-            AdapterHost.answer(adapter_pid, ref, %{"decision" => "deny", "note" => "Headless run: approvals are disabled."})
+            AdapterHost.answer(adapter_pid, ref, %{
+              "decision" => "deny",
+              "note" => "Headless run: approvals are disabled."
+            })
+
             live
           else
             record_approval_request(live, adapter_pid, ref, request)
@@ -286,7 +292,9 @@ defmodule OptimalSystemAgent.Harness.SessionManager do
   end
 
   def handle_info({:DOWN, ref, :process, pid, reason}, state) do
-    case Enum.find(state.sessions, fn {_id, live} -> live.adapter_monitor == ref or live.adapter_pid == pid end) do
+    case Enum.find(state.sessions, fn {_id, live} ->
+           live.adapter_monitor == ref or live.adapter_pid == pid
+         end) do
       nil ->
         {:noreply, state}
 
@@ -326,7 +334,8 @@ defmodule OptimalSystemAgent.Harness.SessionManager do
     harness = to_string(opts[:harness] || "")
 
     with {:ok, adapter_mod} <- Adapter.for_harness(harness),
-         {:ok, journal} <- Journal.open(Journal.path(state.root, chat_id), chat_id, opts[:epoch] || 1) do
+         {:ok, journal} <-
+           Journal.open(Journal.path(state.root, chat_id), chat_id, opts[:epoch] || 1) do
       now = System.system_time(:millisecond)
       events = Journal.read(journal)
       replayed = replay(events)
@@ -393,48 +402,66 @@ defmodule OptimalSystemAgent.Harness.SessionManager do
   end
 
   defp replay(events) do
-    Enum.reduce(events, %{session: nil, transcript: [], approvals: %{}, last_turn: nil, native_session_id: nil}, fn envelope, acc ->
-      event = envelope["event"] || %{}
+    Enum.reduce(
+      events,
+      %{session: nil, transcript: [], approvals: %{}, last_turn: nil, native_session_id: nil},
+      fn envelope, acc ->
+        event = envelope["event"] || %{}
 
-      case event["type"] do
-        "session" ->
-          session = Protocol.Session.from_map(event["session"] || %{})
-          %{acc | session: session, native_session_id: event["session"]["nativeSessionId"] || acc.native_session_id}
+        case event["type"] do
+          "session" ->
+            session = Protocol.Session.from_map(event["session"] || %{})
 
-        "turn" ->
-          %{acc | last_turn: event["turn"]}
+            %{
+              acc
+              | session: session,
+                native_session_id: event["session"]["nativeSessionId"] || acc.native_session_id
+            }
 
-        "item" ->
-          item = event["item"] || %{}
-          transcript = upsert(acc.transcript, item)
-          approvals = update_replayed_approvals(acc.approvals, item)
-          %{acc | transcript: transcript, approvals: approvals}
+          "turn" ->
+            %{acc | last_turn: event["turn"]}
 
-        "delta" ->
-          item_id = event["itemId"]
-          text = event["text"] || ""
+          "item" ->
+            item = event["item"] || %{}
+            transcript = upsert(acc.transcript, item)
+            approvals = update_replayed_approvals(acc.approvals, item)
+            %{acc | transcript: transcript, approvals: approvals}
 
-          transcript =
-            Enum.map(acc.transcript, fn
-              %{"id" => ^item_id, "text" => existing} = item when is_binary(existing) ->
-                %{item | "text" => existing <> text}
+          "delta" ->
+            item_id = event["itemId"]
+            text = event["text"] || ""
 
-              item ->
-                item
-            end)
+            transcript =
+              Enum.map(acc.transcript, fn
+                %{"id" => ^item_id, "text" => existing} = item when is_binary(existing) ->
+                  %{item | "text" => existing <> text}
 
-          %{acc | transcript: transcript}
+                item ->
+                  item
+              end)
 
-        _ ->
-          acc
+            %{acc | transcript: transcript}
+
+          _ ->
+            acc
+        end
       end
-    end)
+    )
   end
 
-  defp update_replayed_approvals(approvals, %{"kind" => "approval_request", "id" => id, "approval" => approval}) do
+  defp update_replayed_approvals(approvals, %{
+         "kind" => "approval_request",
+         "id" => id,
+         "approval" => approval
+       }) do
     if approval["status"] == "pending" do
       Map.put(approvals, id, %{
-        item: %{"kind" => "approval_request", "id" => id, "turnId" => approval["runId"] || "", "approval" => approval},
+        item: %{
+          "kind" => "approval_request",
+          "id" => id,
+          "turnId" => approval["runId"] || "",
+          "approval" => approval
+        },
         adapter_pid: nil,
         ref: nil,
         turn_id: approval["runId"] || "",
@@ -488,7 +515,9 @@ defmodule OptimalSystemAgent.Harness.SessionManager do
 
         case ensure_adapter(live, resume_id, opts) do
           {:ok, live} ->
-            {reply, live} = start_prompt_task(state, chat_id, live, turn_id, prompt_text, opts, now)
+            {reply, live} =
+              start_prompt_task(state, chat_id, live, turn_id, prompt_text, opts, now)
+
             {reply, put_session(state, chat_id, live)}
 
           {:error, reason} ->
@@ -509,7 +538,11 @@ defmodule OptimalSystemAgent.Harness.SessionManager do
         saved_cwd: live.options[:cwd] || live.session.worktree_path,
         cwd: live.session.worktree_path,
         session_file_exists:
-          live.adapter_mod.session_exists?(native_id, live.session.worktree_path, Keyword.new(adapter_opts)),
+          live.adapter_mod.session_exists?(
+            native_id,
+            live.session.worktree_path,
+            Keyword.new(adapter_opts)
+          ),
         last_active_at: last_active_at(live),
         now: now,
         last_turn_status: (live.last_turn && live.last_turn["status"]) || "completed",
@@ -551,13 +584,19 @@ defmodule OptimalSystemAgent.Harness.SessionManager do
 
   defp last_active_at(live) do
     cond do
-      is_map(live.last_turn) and is_integer(live.last_turn["endedAt"]) -> live.last_turn["endedAt"]
-      is_map(live.last_turn) and is_integer(live.last_turn["startedAt"]) -> live.last_turn["startedAt"]
-      true -> live.session.updated_at || 0
+      is_map(live.last_turn) and is_integer(live.last_turn["endedAt"]) ->
+        live.last_turn["endedAt"]
+
+      is_map(live.last_turn) and is_integer(live.last_turn["startedAt"]) ->
+        live.last_turn["startedAt"]
+
+      true ->
+        live.session.updated_at || 0
     end
   end
 
-  defp ensure_adapter(%{adapter_pid: pid} = live, _resume_id, _opts) when is_pid(pid), do: {:ok, live}
+  defp ensure_adapter(%{adapter_pid: pid} = live, _resume_id, _opts) when is_pid(pid),
+    do: {:ok, live}
 
   defp ensure_adapter(live, resume_id, opts) do
     adapter_opts = adapter_options_for(live, opts, resume_id)
@@ -582,13 +621,28 @@ defmodule OptimalSystemAgent.Harness.SessionManager do
       resume: resume_id
     }
 
-    from_config = harness_adapter_options(live.harness, live.adapter_options, opts[:adapter_options])
-    from_opts = Map.take(live.options || %{}, [:command, :args, :extra_args, :client, :client_options, :session_exists, :session_dir, :config_dir, :codex_home])
+    from_config =
+      harness_adapter_options(live.harness, live.adapter_options, opts[:adapter_options])
+
+    from_opts =
+      Map.take(live.options || %{}, [
+        :command,
+        :args,
+        :extra_args,
+        :client,
+        :client_options,
+        :session_exists,
+        :session_dir,
+        :config_dir,
+        :codex_home
+      ])
 
     base
     |> Map.merge(from_config)
     |> Map.merge(from_opts)
-    |> Map.merge(Map.take(opts, [:command, :args, :extra_args, :client, :client_options, :session_exists]))
+    |> Map.merge(
+      Map.take(opts, [:command, :args, :extra_args, :client, :client_options, :session_exists])
+    )
     |> Map.put(:resume, resume_id)
   end
 
@@ -639,7 +693,15 @@ defmodule OptimalSystemAgent.Harness.SessionManager do
 
   defp fail_turn_start(live, turn_id, reason) do
     now = System.system_time(:millisecond)
-    turn = %Protocol.Turn{turn_id: turn_id, status: "failed", started_at: now, ended_at: now, error: reason}
+
+    turn = %Protocol.Turn{
+      turn_id: turn_id,
+      status: "failed",
+      started_at: now,
+      ended_at: now,
+      error: reason
+    }
+
     {_, journal} = Journal.append(live.journal, Protocol.turn_event(turn))
     session = %{live.session | status: "error", last_turn: turn, updated_at: now}
     {_, journal} = Journal.append(journal, Protocol.session_event(session))
@@ -670,7 +732,12 @@ defmodule OptimalSystemAgent.Harness.SessionManager do
 
     {journal, live} =
       if live.turn do
-        turn = %Protocol.Turn{turn_id: turn_id, status: "waiting", started_at: live.turn.started_at}
+        turn = %Protocol.Turn{
+          turn_id: turn_id,
+          status: "waiting",
+          started_at: live.turn.started_at
+        }
+
         {_, journal} = Journal.append(journal, Protocol.turn_event(turn))
         {journal, %{live | turn: Map.put(live.turn, :status, "waiting")}}
       else
@@ -720,20 +787,40 @@ defmodule OptimalSystemAgent.Harness.SessionManager do
 
         item = %{entry.item | "approval" => approval}
         {_, journal} = Journal.append(live.journal, Protocol.item_event(entry.turn_id, item))
-        live = %{live | journal: journal, transcript: upsert(live.transcript, item), approvals: approvals}
+
+        live = %{
+          live
+          | journal: journal,
+            transcript: upsert(live.transcript, item),
+            approvals: approvals
+        }
 
         cond do
           is_pid(entry.adapter_pid) ->
-            AdapterHost.answer(entry.adapter_pid, entry.ref, %{"decision" => status, "note" => note})
+            AdapterHost.answer(entry.adapter_pid, entry.ref, %{
+              "decision" => status,
+              "note" => note
+            })
 
             live =
               if map_size(approvals) == 0 and live.turn do
                 session = %{live.session | status: "running", updated_at: now}
-                turn = %Protocol.Turn{turn_id: live.turn.turn_id, status: "running", started_at: live.turn.started_at}
+
+                turn = %Protocol.Turn{
+                  turn_id: live.turn.turn_id,
+                  status: "running",
+                  started_at: live.turn.started_at
+                }
+
                 {_, journal} = Journal.append(live.journal, Protocol.turn_event(turn))
                 {_, journal} = Journal.append(journal, Protocol.session_event(session))
 
-                %{live | session: session, journal: journal, turn: Map.put(live.turn, :status, "running")}
+                %{
+                  live
+                  | session: session,
+                    journal: journal,
+                    turn: Map.put(live.turn, :status, "running")
+                }
               else
                 live
               end
@@ -747,7 +834,7 @@ defmodule OptimalSystemAgent.Harness.SessionManager do
 
             continuation =
               "The user approved the pending action (#{entry.approval["summary"]}). " <>
-                (if is_binary(note) and note != "", do: "Their note: #{note}. ", else: "") <>
+                if(is_binary(note) and note != "", do: "Their note: #{note}. ", else: "") <>
                 "Continue the task from where it stopped."
 
             turn_id = "#{entry.turn_id}-resume"
@@ -755,13 +842,21 @@ defmodule OptimalSystemAgent.Harness.SessionManager do
             turn = %Protocol.Turn{turn_id: turn_id, status: "running", started_at: now}
             {_, journal} = Journal.append(live.journal, Protocol.turn_event(turn))
             {_, journal} = Journal.append(journal, Protocol.session_event(session))
-            live = %{live | journal: journal, session: session, turn: %{turn_id: turn_id, started_at: now, status: "running", task_pid: nil}}
+
+            live = %{
+              live
+              | journal: journal,
+                session: session,
+                turn: %{turn_id: turn_id, started_at: now, status: "running", task_pid: nil}
+            }
 
             {resume_id, prompt_text, live} = prepare_prompt(live, continuation, now, turn_id, %{})
 
             case ensure_adapter(live, resume_id, %{}) do
               {:ok, live} ->
-                {_reply, live} = start_prompt_task(state, chat_id, live, turn_id, prompt_text, %{}, now)
+                {_reply, live} =
+                  start_prompt_task(state, chat_id, live, turn_id, prompt_text, %{}, now)
+
                 {{:ok, item}, live}
 
               {:error, reason} ->
@@ -782,7 +877,15 @@ defmodule OptimalSystemAgent.Harness.SessionManager do
             {_, journal} = Journal.append(live.journal, Protocol.turn_event(turn))
             session = %{live.session | status: "idle", last_turn: turn, updated_at: now}
             {_, journal} = Journal.append(journal, Protocol.session_event(session))
-            live = %{live | journal: journal, session: session, turn: nil, last_turn: Turn.to_map(turn)}
+
+            live = %{
+              live
+              | journal: journal,
+                session: session,
+                turn: nil,
+                last_turn: Turn.to_map(turn)
+            }
+
             {{:ok, item}, live}
         end
     end
@@ -799,13 +902,29 @@ defmodule OptimalSystemAgent.Harness.SessionManager do
           Map.merge(entry.approval, %{
             "status" => "canceled",
             "resolvedAt" => now,
-            "decision" => %{"outcome" => "cancel", "note" => "The person stopped this turn.", "stopRun" => true, "decidedBy" => "user"}
+            "decision" => %{
+              "outcome" => "cancel",
+              "note" => "The person stopped this turn.",
+              "stopRun" => true,
+              "decidedBy" => "user"
+            }
           })
 
         item = %{entry.item | "approval" => approval}
         {_, journal} = Journal.append(journal, Protocol.item_event(entry.turn_id, item))
-        if is_pid(entry.adapter_pid), do: AdapterHost.answer(entry.adapter_pid, entry.ref, %{"decision" => "deny", "note" => "The person stopped this turn."})
-        {%{live | approvals: Map.delete(live.approvals, id), transcript: upsert(live.transcript, item)}, journal}
+
+        if is_pid(entry.adapter_pid),
+          do:
+            AdapterHost.answer(entry.adapter_pid, entry.ref, %{
+              "decision" => "deny",
+              "note" => "The person stopped this turn."
+            })
+
+        {%{
+           live
+           | approvals: Map.delete(live.approvals, id),
+             transcript: upsert(live.transcript, item)
+         }, journal}
       end)
 
     {live, journal, cancelled_turn} =
@@ -814,7 +933,13 @@ defmodule OptimalSystemAgent.Harness.SessionManager do
           {live, journal, nil}
 
         turn ->
-          turn_struct = %Protocol.Turn{turn_id: turn.turn_id, status: "cancelled", started_at: turn.started_at, ended_at: now}
+          turn_struct = %Protocol.Turn{
+            turn_id: turn.turn_id,
+            status: "cancelled",
+            started_at: turn.started_at,
+            ended_at: now
+          }
+
           {_, journal} = Journal.append(journal, Protocol.turn_event(turn_struct))
           {%{live | turn: nil, last_turn: Turn.to_map(turn_struct)}, journal, turn_struct}
       end
@@ -827,7 +952,14 @@ defmodule OptimalSystemAgent.Harness.SessionManager do
     }
 
     {_, journal} = Journal.append(journal, Protocol.session_event(session))
-    live = %{live | journal: journal, session: session, interrupted_by_runner: true, cancelled_by_runner: true}
+
+    live = %{
+      live
+      | journal: journal,
+        session: session,
+        interrupted_by_runner: true,
+        cancelled_by_runner: true
+    }
 
     if is_pid(live.adapter_pid) do
       adapter_pid = live.adapter_pid
@@ -843,7 +975,15 @@ defmodule OptimalSystemAgent.Harness.SessionManager do
     status = to_string(outcome.status || outcome[:status] || :failed)
     error = outcome.error || outcome[:error]
     started_at = (live.turn && live.turn.started_at) || now
-    turn = %Protocol.Turn{turn_id: (live.turn && live.turn.turn_id) || turn_id, status: status, started_at: started_at, ended_at: now, error: error}
+
+    turn = %Protocol.Turn{
+      turn_id: (live.turn && live.turn.turn_id) || turn_id,
+      status: status,
+      started_at: started_at,
+      ended_at: now,
+      error: error
+    }
+
     {_, journal} = Journal.append(live.journal, Protocol.turn_event(turn))
     session_status = if status == "failed", do: "error", else: "idle"
     session = %{live.session | status: session_status, last_turn: turn, updated_at: now}
@@ -890,9 +1030,17 @@ defmodule OptimalSystemAgent.Harness.SessionManager do
     %{live | journal: journal, transcript: transcript}
   end
 
-  defp handle_adapter_event(live, %{type: :reasoning_clamped, model: model, requested: requested, applied: applied}) do
+  defp handle_adapter_event(live, %{
+         type: :reasoning_clamped,
+         model: model,
+         requested: requested,
+         applied: applied
+       }) do
     {_, journal} =
-      Journal.append(live.journal, Protocol.notice_event("reasoning_clamped", model, requested, applied))
+      Journal.append(
+        live.journal,
+        Protocol.notice_event("reasoning_clamped", model, requested, applied)
+      )
 
     %{live | journal: journal}
   end
@@ -921,7 +1069,9 @@ defmodule OptimalSystemAgent.Harness.SessionManager do
 
   defp upsert(items, %{"id" => id} = item) do
     if Enum.any?(items, &(&1["id"] == id)) do
-      Enum.map(items, fn existing -> if existing["id"] == id, do: Map.merge(existing, item), else: existing end)
+      Enum.map(items, fn existing ->
+        if existing["id"] == id, do: Map.merge(existing, item), else: existing
+      end)
     else
       items ++ [item]
     end

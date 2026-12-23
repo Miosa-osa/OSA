@@ -71,7 +71,7 @@ defmodule OptimalSystemAgent.Harness.Bench.PolicyExt do
 
     cond do
       app == "" or String.length(app) > 120 or String.starts_with?(app, "-") or
-          String.contains?(app, "..") or
+        String.contains?(app, "..") or
           not Regex.match?(~r/^[A-Za-z0-9][A-Za-z0-9 ._+()-]{0,119}$/u, app) ->
         raise ArgumentError, "Invalid application name."
 

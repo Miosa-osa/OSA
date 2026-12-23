@@ -65,7 +65,10 @@ defmodule OptimalSystemAgent.Harness.SessionManagerTest do
     root = Path.join(dir, "harness")
     adapter_options = Keyword.get(opts, :adapter_options, %{})
     max = Keyword.get(opts, :max_concurrent, 4)
-    {:ok, mgr} = SessionManager.start_link(root: root, max_concurrent: max, adapter_options: adapter_options)
+
+    {:ok, mgr} =
+      SessionManager.start_link(root: root, max_concurrent: max, adapter_options: adapter_options)
+
     on_exit(fn -> if Process.alive?(mgr), do: GenServer.stop(mgr, :normal, 2_000) end)
     {mgr, root}
   end
@@ -73,9 +76,21 @@ defmodule OptimalSystemAgent.Harness.SessionManagerTest do
   test "prompt runs a turn, journals events, and finishes", %{dir: dir} do
     fake = simple_script(dir)
     log = Path.join(dir, "prompt.log")
-    {mgr, _root} = manager(dir, adapter_options: %{"claude" => %{command: "/bin/sh", args: [fake], env: %{"PROMPT_LOG" => log}}})
 
-    assert {:ok, session} = SessionManager.start_session(mgr, "chat-1", harness: "claude", cwd: dir, settings: %{})
+    {mgr, _root} =
+      manager(dir,
+        adapter_options: %{
+          "claude" => %{command: "/bin/sh", args: [fake], env: %{"PROMPT_LOG" => log}}
+        }
+      )
+
+    assert {:ok, session} =
+             SessionManager.start_session(mgr, "chat-1",
+               harness: "claude",
+               cwd: dir,
+               settings: %{}
+             )
+
     assert session.session_id == "chat-1"
     assert session.harness == "claude"
 
@@ -103,23 +118,41 @@ defmodule OptimalSystemAgent.Harness.SessionManagerTest do
 
     items = for %{"event" => %{"type" => "item", "item" => item}} <- events, do: item
     assert Enum.any?(items, &(&1["kind"] == "user_message" and &1["text"] == "Say hi"))
-    assert Enum.any?(items, &(&1["kind"] == "agent_message" and &1["text"] == "Hello from fake Claude"))
+
+    assert Enum.any?(
+             items,
+             &(&1["kind"] == "agent_message" and &1["text"] == "Hello from fake Claude")
+           )
+
     assert File.read!(log) =~ "Say hi"
 
     # Second turn reuses the session.
     assert {:ok, _} = SessionManager.prompt(mgr, "chat-1", "Again", [])
-    assert wait_until(fn -> match?({:ok, %{"activeTurn" => nil}}, SessionManager.status(mgr, "chat-1")) end)
+
+    assert wait_until(fn ->
+             match?({:ok, %{"activeTurn" => nil}}, SessionManager.status(mgr, "chat-1"))
+           end)
   end
 
   test "one session per chat and a concurrency cap", %{dir: dir} do
     fake = simple_script(dir)
-    {mgr, _root} = manager(dir, max_concurrent: 1, adapter_options: %{"claude" => %{command: "/bin/sh", args: [fake]}})
+
+    {mgr, _root} =
+      manager(dir,
+        max_concurrent: 1,
+        adapter_options: %{"claude" => %{command: "/bin/sh", args: [fake]}}
+      )
 
     assert {:ok, _} = SessionManager.start_session(mgr, "chat-1", harness: "claude", cwd: dir)
-    assert {:error, reason} = SessionManager.start_session(mgr, "chat-1", harness: "claude", cwd: dir)
+
+    assert {:error, reason} =
+             SessionManager.start_session(mgr, "chat-1", harness: "claude", cwd: dir)
+
     assert reason =~ "already has a harness session"
 
-    assert {:error, cap} = SessionManager.start_session(mgr, "chat-2", harness: "claude", cwd: dir)
+    assert {:error, cap} =
+             SessionManager.start_session(mgr, "chat-2", harness: "claude", cwd: dir)
+
     assert cap =~ "max concurrent"
 
     assert :ok = SessionManager.close_session(mgr, "chat-1")
@@ -138,19 +171,26 @@ defmodule OptimalSystemAgent.Harness.SessionManagerTest do
       done
       """)
 
-    {mgr, _root} = manager(dir, adapter_options: %{"claude" => %{command: "/bin/sh", args: [slow]}})
+    {mgr, _root} =
+      manager(dir, adapter_options: %{"claude" => %{command: "/bin/sh", args: [slow]}})
+
     {:ok, _} = SessionManager.start_session(mgr, "chat-slow", harness: "claude", cwd: dir)
     {:ok, _} = SessionManager.prompt(mgr, "chat-slow", "go", [])
     assert {:error, reason} = SessionManager.prompt(mgr, "chat-slow", "again", [])
     assert reason =~ "already running"
-    assert wait_until(fn -> match?({:ok, %{"activeTurn" => nil}}, SessionManager.status(mgr, "chat-slow")) end)
+
+    assert wait_until(fn ->
+             match?({:ok, %{"activeTurn" => nil}}, SessionManager.status(mgr, "chat-slow"))
+           end)
 
     approval = approval_script(dir)
     resp_log = Path.join(dir, "resp.log")
 
     {mgr2, _} =
       manager(Path.join(dir, "m2"),
-        adapter_options: %{"claude" => %{command: "/bin/sh", args: [approval], env: %{"RESP_LOG" => resp_log}}}
+        adapter_options: %{
+          "claude" => %{command: "/bin/sh", args: [approval], env: %{"RESP_LOG" => resp_log}}
+        }
       )
 
     {:ok, _} = SessionManager.start_session(mgr2, "chat-ap", harness: "claude", cwd: dir)
@@ -175,7 +215,11 @@ defmodule OptimalSystemAgent.Harness.SessionManagerTest do
     resp_log = Path.join(dir, "resp.log")
 
     {mgr, _root} =
-      manager(dir, adapter_options: %{"claude" => %{command: "/bin/sh", args: [fake], env: %{"RESP_LOG" => resp_log}}})
+      manager(dir,
+        adapter_options: %{
+          "claude" => %{command: "/bin/sh", args: [fake], env: %{"RESP_LOG" => resp_log}}
+        }
+      )
 
     {:ok, _} = SessionManager.start_session(mgr, "chat-a", harness: "claude", cwd: dir)
     {:ok, _} = SessionManager.prompt(mgr, "chat-a", "run it", [])
@@ -193,7 +237,16 @@ defmodule OptimalSystemAgent.Harness.SessionManagerTest do
 
     assert Enum.any?(events, fn e ->
              match?(
-               %{"event" => %{"type" => "item", "item" => %{"kind" => "approval_request", "id" => ^approval_id, "approval" => %{"status" => "pending", "summary" => "Ran ls -la"}}}},
+               %{
+                 "event" => %{
+                   "type" => "item",
+                   "item" => %{
+                     "kind" => "approval_request",
+                     "id" => ^approval_id,
+                     "approval" => %{"status" => "pending", "summary" => "Ran ls -la"}
+                   }
+                 }
+               },
                e
              )
            end)
@@ -214,13 +267,29 @@ defmodule OptimalSystemAgent.Harness.SessionManagerTest do
 
     assert Enum.any?(events, fn e ->
              match?(
-               %{"event" => %{"type" => "item", "item" => %{"kind" => "approval_request", "approval" => %{"status" => "approved"}}}},
+               %{
+                 "event" => %{
+                   "type" => "item",
+                   "item" => %{
+                     "kind" => "approval_request",
+                     "approval" => %{"status" => "approved"}
+                   }
+                 }
+               },
                e
              )
            end)
 
     assert Enum.any?(events, fn e ->
-             match?(%{"event" => %{"type" => "item", "item" => %{"kind" => "agent_message", "text" => "Approved run done"}}}, e)
+             match?(
+               %{
+                 "event" => %{
+                   "type" => "item",
+                   "item" => %{"kind" => "agent_message", "text" => "Approved run done"}
+                 }
+               },
+               e
+             )
            end)
   end
 
@@ -283,18 +352,39 @@ defmodule OptimalSystemAgent.Harness.SessionManagerTest do
 
     assert Enum.any?(events, fn e ->
              match?(
-               %{"event" => %{"type" => "item", "item" => %{"kind" => "approval_request", "approval" => %{"status" => "approved"}}}},
+               %{
+                 "event" => %{
+                   "type" => "item",
+                   "item" => %{
+                     "kind" => "approval_request",
+                     "approval" => %{"status" => "approved"}
+                   }
+                 }
+               },
                e
              )
            end)
 
     assert Enum.any?(events, fn e ->
-             match?(%{"event" => %{"type" => "item", "item" => %{"kind" => "agent_message", "text" => "Continued after approval"}}}, e)
+             match?(
+               %{
+                 "event" => %{
+                   "type" => "item",
+                   "item" => %{"kind" => "agent_message", "text" => "Continued after approval"}
+                 }
+               },
+               e
+             )
            end)
 
     assert Enum.any?(events, fn e ->
              case e do
-               %{"event" => %{"type" => "turn", "turn" => %{"turnId" => turn_id, "status" => "completed"}}}
+               %{
+                 "event" => %{
+                   "type" => "turn",
+                   "turn" => %{"turnId" => turn_id, "status" => "completed"}
+                 }
+               }
                when is_binary(turn_id) ->
                  String.ends_with?(turn_id, "-resume")
 
@@ -309,7 +399,11 @@ defmodule OptimalSystemAgent.Harness.SessionManagerTest do
     resp_log = Path.join(dir, "resp.log")
 
     {mgr, _root} =
-      manager(dir, adapter_options: %{"claude" => %{command: "/bin/sh", args: [fake], env: %{"RESP_LOG" => resp_log}}})
+      manager(dir,
+        adapter_options: %{
+          "claude" => %{command: "/bin/sh", args: [fake], env: %{"RESP_LOG" => resp_log}}
+        }
+      )
 
     {:ok, _} = SessionManager.start_session(mgr, "chat-c", harness: "claude", cwd: dir)
     {:ok, _} = SessionManager.prompt(mgr, "chat-c", "run", [])
@@ -329,7 +423,15 @@ defmodule OptimalSystemAgent.Harness.SessionManagerTest do
 
     assert Enum.any?(events, fn e ->
              match?(
-               %{"event" => %{"type" => "item", "item" => %{"kind" => "approval_request", "approval" => %{"status" => "canceled"}}}},
+               %{
+                 "event" => %{
+                   "type" => "item",
+                   "item" => %{
+                     "kind" => "approval_request",
+                     "approval" => %{"status" => "canceled"}
+                   }
+                 }
+               },
                e
              )
            end)
@@ -339,7 +441,8 @@ defmodule OptimalSystemAgent.Harness.SessionManagerTest do
            end)
   end
 
-  test "resumes the native session with --resume, or seeds a fresh session when the file is missing", %{dir: dir} do
+  test "resumes the native session with --resume, or seeds a fresh session when the file is missing",
+       %{dir: dir} do
     args_log = Path.join(dir, "args.log")
     prompt_log = Path.join(dir, "prompt.log")
 
@@ -367,7 +470,11 @@ defmodule OptimalSystemAgent.Harness.SessionManagerTest do
     {:ok, mgr1} = SessionManager.start_link(root: root, adapter_options: adapter_options.(true))
     {:ok, _} = SessionManager.start_session(mgr1, "chat-resume", harness: "claude", cwd: dir)
     {:ok, _} = SessionManager.prompt(mgr1, "chat-resume", "first", [])
-    assert wait_until(fn -> match?({:ok, %{"activeTurn" => nil}}, SessionManager.status(mgr1, "chat-resume")) end)
+
+    assert wait_until(fn ->
+             match?({:ok, %{"activeTurn" => nil}}, SessionManager.status(mgr1, "chat-resume"))
+           end)
+
     GenServer.stop(mgr1, :normal)
 
     File.write!(args_log, "")
@@ -378,7 +485,10 @@ defmodule OptimalSystemAgent.Harness.SessionManagerTest do
     on_exit(fn -> if Process.alive?(mgr2), do: GenServer.stop(mgr2, :normal, 2_000) end)
     {:ok, _} = SessionManager.start_session(mgr2, "chat-resume", harness: "claude", cwd: dir)
     {:ok, _} = SessionManager.prompt(mgr2, "chat-resume", "second", [])
-    assert wait_until(fn -> match?({:ok, %{"activeTurn" => nil}}, SessionManager.status(mgr2, "chat-resume")) end)
+
+    assert wait_until(fn ->
+             match?({:ok, %{"activeTurn" => nil}}, SessionManager.status(mgr2, "chat-resume"))
+           end)
 
     assert File.read!(args_log) =~ "--resume\nnative-77"
     prompts = File.read!(prompt_log)
@@ -393,14 +503,21 @@ defmodule OptimalSystemAgent.Harness.SessionManagerTest do
     on_exit(fn -> if Process.alive?(mgr3), do: GenServer.stop(mgr3, :normal, 2_000) end)
     {:ok, _} = SessionManager.start_session(mgr3, "chat-fresh", harness: "claude", cwd: dir)
     {:ok, _} = SessionManager.prompt(mgr3, "chat-fresh", "first", [])
-    assert wait_until(fn -> match?({:ok, %{"activeTurn" => nil}}, SessionManager.status(mgr3, "chat-fresh")) end)
+
+    assert wait_until(fn ->
+             match?({:ok, %{"activeTurn" => nil}}, SessionManager.status(mgr3, "chat-fresh"))
+           end)
+
     GenServer.stop(mgr3, :normal)
 
     {:ok, mgr4} = SessionManager.start_link(root: root, adapter_options: adapter_options.(false))
     on_exit(fn -> if Process.alive?(mgr4), do: GenServer.stop(mgr4, :normal, 2_000) end)
     {:ok, _} = SessionManager.start_session(mgr4, "chat-fresh", harness: "claude", cwd: dir)
     {:ok, _} = SessionManager.prompt(mgr4, "chat-fresh", "second", [])
-    assert wait_until(fn -> match?({:ok, %{"activeTurn" => nil}}, SessionManager.status(mgr4, "chat-fresh")) end)
+
+    assert wait_until(fn ->
+             match?({:ok, %{"activeTurn" => nil}}, SessionManager.status(mgr4, "chat-fresh"))
+           end)
 
     refute File.read!(args_log) =~ "--resume"
     assert File.read!(prompt_log) =~ "This continues an earlier conversation"
@@ -422,7 +539,17 @@ defmodule OptimalSystemAgent.Harness.SessionManagerTest do
 
   test "status/read/list APIs", %{dir: dir} do
     fake = simple_script(dir)
-    {mgr, _root} = manager(dir, adapter_options: %{"claude" => %{command: "/bin/sh", args: [fake], env: %{"PROMPT_LOG" => Path.join(dir, "p.log")}}})
+
+    {mgr, _root} =
+      manager(dir,
+        adapter_options: %{
+          "claude" => %{
+            command: "/bin/sh",
+            args: [fake],
+            env: %{"PROMPT_LOG" => Path.join(dir, "p.log")}
+          }
+        }
+      )
 
     assert {:ok, _} = SessionManager.start_session(mgr, "chat-api", harness: "claude", cwd: dir)
     assert [{_, %{"sessionId" => "chat-api"}}] = SessionManager.list(mgr)

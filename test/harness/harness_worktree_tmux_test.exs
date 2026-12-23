@@ -39,7 +39,10 @@ defmodule OptimalSystemAgent.Harness.WorktreeTmuxTest do
   end
 
   describe "WorktreeManager" do
-    test "ensure creates a worktree once and reuses it for the same branch", %{repo: repo, root: root} do
+    test "ensure creates a worktree once and reuses it for the same branch", %{
+      repo: repo,
+      root: root
+    } do
       assert {:ok, %{path: path, branch: "feature-x", created: true}} =
                WorktreeManager.ensure(repo, "feature-x", root: root)
 
@@ -57,7 +60,10 @@ defmodule OptimalSystemAgent.Harness.WorktreeTmuxTest do
       assert {:error, _} = WorktreeManager.ensure(repo, "bad..name", root: root)
     end
 
-    test "status reports dirty/untracked blockers and remove keeps the branch", %{repo: repo, root: root} do
+    test "status reports dirty/untracked blockers and remove keeps the branch", %{
+      repo: repo,
+      root: root
+    } do
       {:ok, %{path: path}} = WorktreeManager.ensure(repo, "feature-y", root: root)
       assert %{blockers: [], dirty: false, untracked: false} = WorktreeManager.status(path)
 
@@ -77,7 +83,12 @@ defmodule OptimalSystemAgent.Harness.WorktreeTmuxTest do
       assert Resume.normalize_path(removed) == Resume.normalize_path(path)
       refute File.exists?(path)
 
-      {_, code} = Git.cmd(["rev-parse", "--verify", "refs/heads/feature-y"], cd: repo, stderr_to_stdout: true)
+      {_, code} =
+        Git.cmd(["rev-parse", "--verify", "refs/heads/feature-y"],
+          cd: repo,
+          stderr_to_stdout: true
+        )
+
       assert code == 0
       assert WorktreeManager.list(root) == []
     end
@@ -86,13 +97,22 @@ defmodule OptimalSystemAgent.Harness.WorktreeTmuxTest do
       {:ok, %{path: path}} = WorktreeManager.ensure(repo, "feature-pin", root: root, pinned: true)
 
       assert {:error, :pinned} = WorktreeManager.remove(path, root: root, repo_dir: repo)
+
       assert {:error, :active} =
-               WorktreeManager.remove(path, root: root, repo_dir: repo, force: true, is_active: fn _ -> true end)
+               WorktreeManager.remove(path,
+                 root: root,
+                 repo_dir: repo,
+                 force: true,
+                 is_active: fn _ -> true end
+               )
 
       assert {:ok, _} = WorktreeManager.remove(path, root: root, repo_dir: repo, force: true)
     end
 
-    test "prunes the least-recently-used ephemeral worktrees past max_ephemeral", %{repo: repo, root: root} do
+    test "prunes the least-recently-used ephemeral worktrees past max_ephemeral", %{
+      repo: repo,
+      root: root
+    } do
       {:ok, %{path: p1}} = WorktreeManager.ensure(repo, "b1", root: root, max_ephemeral: 2)
       Process.sleep(5)
       {:ok, %{path: _p2}} = WorktreeManager.ensure(repo, "b2", root: root, max_ephemeral: 2)
@@ -105,7 +125,12 @@ defmodule OptimalSystemAgent.Harness.WorktreeTmuxTest do
       refute File.exists?(p1)
 
       for branch <- ["b1", "b2", "b3"] do
-        {_, code} = Git.cmd(["rev-parse", "--verify", "refs/heads/#{branch}"], cd: repo, stderr_to_stdout: true)
+        {_, code} =
+          Git.cmd(["rev-parse", "--verify", "refs/heads/#{branch}"],
+            cd: repo,
+            stderr_to_stdout: true
+          )
+
         assert code == 0, "branch #{branch} should be kept"
       end
     end
@@ -116,14 +141,32 @@ defmodule OptimalSystemAgent.Harness.WorktreeTmuxTest do
       assert Tmux.shell_quote("plain") == "'plain'"
       assert Tmux.shell_quote("a'b") == "'a'\\''b'"
 
-      env = Tmux.tmux_env(%{"TMUX" => "/tmp/tmux", "TMUX_PANE" => "%1", "LANG" => "C", "PATH" => "/bin"})
+      env =
+        Tmux.tmux_env(%{
+          "TMUX" => "/tmp/tmux",
+          "TMUX_PANE" => "%1",
+          "LANG" => "C",
+          "PATH" => "/bin"
+        })
+
       refute Map.has_key?(env, "TMUX")
       refute Map.has_key?(env, "TMUX_PANE")
       assert env["LANG"] == "en_US.UTF-8"
       assert env["LC_CTYPE"] == "en_US.UTF-8"
 
       tmux = Tmux.new(socket: "osa-test", config: "/dev/null")
-      assert Tmux.args(tmux, ["has-session", "-t", "=s"]) == ["-u", "-L", "osa-test", "-f", "/dev/null", "has-session", "-t", "=s"]
+
+      assert Tmux.args(tmux, ["has-session", "-t", "=s"]) == [
+               "-u",
+               "-L",
+               "osa-test",
+               "-f",
+               "/dev/null",
+               "has-session",
+               "-t",
+               "=s"
+             ]
+
       assert Tmux.args(Tmux.new(), ["list-sessions"]) == ["-u", "list-sessions"]
     end
 

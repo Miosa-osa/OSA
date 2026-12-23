@@ -13,7 +13,15 @@ defmodule OptimalSystemAgent.Harness.ProtocolTest do
 
       turn = %Turn{turn_id: "t1", status: "completed", started_at: 10, ended_at: 20, error: nil}
       map = Turn.to_map(turn)
-      assert map == %{"turnId" => "t1", "status" => "completed", "startedAt" => 10, "endedAt" => 20, "error" => nil}
+
+      assert map == %{
+               "turnId" => "t1",
+               "status" => "completed",
+               "startedAt" => 10,
+               "endedAt" => 20,
+               "error" => nil
+             }
+
       assert Turn.from_map(map).status == "completed"
     end
 
@@ -44,15 +52,31 @@ defmodule OptimalSystemAgent.Harness.ProtocolTest do
     end
 
     test "envelopes validate and item constructors produce AgentItem-like maps" do
-      env = Protocol.envelope("chat", Cursor.new(1, 1), Protocol.turn_event(%Turn{turn_id: "t", status: "running", started_at: 1}), 100)
+      env =
+        Protocol.envelope(
+          "chat",
+          Cursor.new(1, 1),
+          Protocol.turn_event(%Turn{turn_id: "t", status: "running", started_at: 1}),
+          100
+        )
+
       assert Protocol.valid_envelope?(env)
       refute Protocol.valid_envelope?(%{env | "v" => 2})
 
       assert Protocol.user_message("u1", "hi", 5)["kind"] == "user_message"
       assert Protocol.agent_message("a1", "yo", true)["streaming"] == true
       assert Protocol.tool_call("t1", "Ran", "ls", "done")["content"] == []
-      assert Protocol.approval_request("ap1", "t1", Protocol.approval("ap1", "t1", "Bash", "Run ls", "ls"))["approval"]["status"] == "pending"
-      assert Protocol.notice("n1", "Context usage", %{"inputTokens" => 1})["contextReading"]["inputTokens"] == 1
+
+      assert Protocol.approval_request(
+               "ap1",
+               "t1",
+               Protocol.approval("ap1", "t1", "Bash", "Run ls", "ls")
+             )["approval"]["status"] == "pending"
+
+      assert Protocol.notice("n1", "Context usage", %{"inputTokens" => 1})["contextReading"][
+               "inputTokens"
+             ] == 1
+
       assert Protocol.tool_content_diff("a", "old", "new")["type"] == "diff"
       assert Protocol.tool_content_terminal("ls", "out", 0, false)["exitCode"] == 0
     end
@@ -84,7 +108,11 @@ defmodule OptimalSystemAgent.Harness.ProtocolTest do
     end
 
     test "redact walks nested maps and lists without touching keys" do
-      value = %{"api_key" => "sk-proj-abcdefghijklmnopqrstuvwx", "list" => [%{"note" => "Bearer abcdefghijklmnopqrstuvwxyz"}]}
+      value = %{
+        "api_key" => "sk-proj-abcdefghijklmnopqrstuvwx",
+        "list" => [%{"note" => "Bearer abcdefghijklmnopqrstuvwxyz"}]
+      }
+
       redacted = Redact.redact(value)
       assert Map.has_key?(redacted, "api_key")
       refute inspect(redacted) =~ "abcdefghijklmnopqrstuvwx"
@@ -104,7 +132,13 @@ defmodule OptimalSystemAgent.Harness.ProtocolTest do
       {:ok, journal} = Journal.open(file, "chat-1", 1)
       assert Journal.cursor(journal) == Cursor.new(1, 0)
 
-      {env1, journal} = Journal.append(journal, %{"type" => "reset", "reason" => "Bearer abcdefghijklmnopqrstuvwxyz"}, 100)
+      {env1, journal} =
+        Journal.append(
+          journal,
+          %{"type" => "reset", "reason" => "Bearer abcdefghijklmnopqrstuvwxyz"},
+          100
+        )
+
       {env2, journal} = Journal.append(journal, %{"type" => "reset", "reason" => "second"}, 200)
 
       assert env1["cursor"] == %{"epoch" => 1, "seq" => 1}
@@ -162,7 +196,9 @@ defmodule OptimalSystemAgent.Harness.ProtocolTest do
     test "resumes only when all five rules hold" do
       assert %{resume: true, reason: nil} = Resume.decide(facts())
       assert %{resume: true} = Resume.decide(facts(%{last_turn_status: nil}))
-      assert %{resume: true} = Resume.decide(facts(%{last_turn_status: "running", interrupted_by_runner: true}))
+
+      assert %{resume: true} =
+               Resume.decide(facts(%{last_turn_status: "running", interrupted_by_runner: true}))
 
       assert %{resume: false, reason: reason} = Resume.decide(facts(%{cwd: "/tmp/other"}))
       assert reason =~ "folder changed"
@@ -170,13 +206,19 @@ defmodule OptimalSystemAgent.Harness.ProtocolTest do
       assert %{resume: false, reason: reason2} = Resume.decide(facts(%{account: "other"}))
       assert reason2 =~ "account"
 
-      assert %{resume: false, reason: reason3} = Resume.decide(facts(%{session_file_exists: false}))
+      assert %{resume: false, reason: reason3} =
+               Resume.decide(facts(%{session_file_exists: false}))
+
       assert reason3 =~ "not on this computer"
 
-      assert %{resume: false, reason: reason4} = Resume.decide(facts(%{last_active_at: @now - Resume.resume_max_age_ms() - 1}))
+      assert %{resume: false, reason: reason4} =
+               Resume.decide(facts(%{last_active_at: @now - Resume.resume_max_age_ms() - 1}))
+
       assert reason4 =~ "30 days"
 
-      assert %{resume: false, reason: reason5} = Resume.decide(facts(%{last_turn_status: "running"}))
+      assert %{resume: false, reason: reason5} =
+               Resume.decide(facts(%{last_turn_status: "running"}))
+
       assert reason5 =~ "did not finish"
     end
 

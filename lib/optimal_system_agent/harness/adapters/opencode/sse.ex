@@ -48,7 +48,11 @@ defmodule OptimalSystemAgent.Harness.Adapters.OpenCode.Sse do
     else
       case Jason.decode(payload) do
         {:ok, %{"type" => type} = event} when is_binary(type) ->
-          Map.put(event, "properties", if(is_map(event["properties"]), do: event["properties"], else: %{}))
+          Map.put(
+            event,
+            "properties",
+            if(is_map(event["properties"]), do: event["properties"], else: %{})
+          )
 
         _ ->
           nil

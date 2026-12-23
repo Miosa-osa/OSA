@@ -33,7 +33,11 @@ defmodule OptimalSystemAgent.Harness.Adapter do
   @callback interrupt(pid()) :: :ok
   @callback close(pid()) :: :ok
   @callback alive?(pid()) :: boolean()
-  @callback session_exists?(native_session_id :: String.t(), cwd :: String.t(), options :: keyword()) ::
+  @callback session_exists?(
+              native_session_id :: String.t(),
+              cwd :: String.t(),
+              options :: keyword()
+            ) ::
               boolean()
   @callback status(options :: keyword()) :: map()
 
