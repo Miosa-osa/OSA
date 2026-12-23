@@ -10,17 +10,18 @@ defmodule OptimalSystemAgent.Agent.FastPath do
   require Logger
 
   alias OptimalSystemAgent.Agent.Effort
+  alias OptimalSystemAgent.Agent.ComputerUseProfile
 
   @prefetch_timeout_ms 120
   @fallback_tools ~w(tool_search skill_view delegate orchestrate ask_user task_write file_read shell_execute)
 
   @intent_tools %{
     code:
-      ~w(file_read file_write file_edit multi_file_edit structural_edit shell_execute git grep diff task_write),
+      ~w(file_read file_write file_edit multi_file_edit structural_edit shell_execute git grep diff task_write script apply_patch exec_command),
     search: ~w(file_read grep glob codebase_explore semantic_search web_search tool_search),
     git: ~w(git diff shell_execute file_read),
     schedule: ~w(cron remote_trigger subscribe_pr task_write),
-    browser: ~w(browser computer_use launch_app),
+    browser: ~w(browser computer_use script exec_command launch_app),
     memory: ~w(memory_save memory_recall semantic_search),
     team: ~w(delegate orchestrate team_create list_agents send_message task_write),
     notebook: ~w(notebook_edit file_read file_write)
@@ -75,6 +76,19 @@ defmodule OptimalSystemAgent.Agent.FastPath do
   """
   @spec select_tools(list(), map()) :: list()
   def select_tools(tools, state) when is_list(tools) do
+    if ComputerUseProfile.active?(state) do
+      # The slim computer-use profile is already exact; intent narrowing must
+      # neither widen it nor drop one of its six tools.
+      report_selection(tools, tools, [], :computer_use_profile)
+      tools
+    else
+      select_tools_for_intent(tools, state)
+    end
+  end
+
+  def select_tools(tools, _state), do: tools
+
+  defp select_tools_for_intent(tools, state) do
     if Effort.fast_mode?() do
       message = latest_user_message(state)
       intents = classify_intents(message)
@@ -129,8 +143,6 @@ defmodule OptimalSystemAgent.Agent.FastPath do
       tools
     end
   end
-
-  def select_tools(tools, _state), do: tools
 
   # The only stage in `Loop.ToolFilter.filter/1` that logged NOTHING. Every
   # other pass either announces its narrowing or is a safety gate whose removals
