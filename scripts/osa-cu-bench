@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Run OSA's computer-use benchmark suites (SkyBench port) and compare against
+# docs/bench/cu-bench-baseline.json. Exits non-zero on any failure/regression.
+#
+#   scripts/osa-cu-bench           # deterministic suites + baseline gate
+#   scripts/osa-cu-bench --live    # also run the gated macOS host tasks
+#   scripts/osa-cu-bench --save    # rewrite the baseline JSON
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+export MIX_ENV="${MIX_ENV:-test}"
+export PATH="/opt/homebrew/opt/erlang/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH}"
+
+exec mix run --no-start -e 'OptimalSystemAgent.Harness.Bench.CLI.main(System.argv())' -- "$@"

@@ -1281,7 +1281,10 @@ defmodule OptimalSystemAgent.Tools.Registry do
       "expand_output" => OptimalSystemAgent.Tools.Builtins.ExpandOutput,
 
       # ── Advisor consult (per-step routing epic, item 4) ─────────────────
-      "advisor_consult" => OptimalSystemAgent.Tools.Builtins.AdvisorConsult
+      "advisor_consult" => OptimalSystemAgent.Tools.Builtins.AdvisorConsult,
+
+      # ── External harness delegation (Claude Code / Codex / OpenCode) ───
+      "harness_delegate" => OptimalSystemAgent.Tools.Builtins.HarnessDelegate
 
       # NOT registered on purpose: mcts_index, wallet_ops, and the vault_*
       # tools have no backend (MCTS.Indexer / Integrations.Wallet / Vault do
