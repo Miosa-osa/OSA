@@ -2410,11 +2410,48 @@ defmodule OptimalSystemAgent.Providers.Registry do
     cond do
       provider in [:ollama, :ollama_cloud, :lmstudio, :llamacpp] -> true
       catalog_model_known?(provider, model) -> true
+      # The catalog snapshot is not the provider's full offer. Where the vendor
+      # namespaces and versions its own ids — Fireworks ships
+      # `accounts/fireworks/models/<name>` — the snapshot can carry a fragment,
+      # and Fireworks had exactly ONE entry. This gate then rejected the
+      # provider's OWN default model and every id its module advertises, so the
+      # provider was unselectable through `/model` while its list was on offer.
+      advertised_model?(provider, model) -> true
       true -> not catalog_has_provider?(provider)
     end
   end
 
   def known_model?(_provider, _model), do: false
+
+  # What the provider module itself offers, for the ids the catalog snapshot
+  # does not carry. Never raises: a module that is not loaded, exports no list,
+  # or blows up while producing one is simply no evidence, not a rejection.
+  defp advertised_model?(:fireworks, model),
+    do: OptimalSystemAgent.Providers.FireworksModels.offers?(model)
+
+  defp advertised_model?(provider, model) do
+    case Map.get(@providers, provider) do
+      {:compat, prov} -> model in @compat.available_models(prov)
+      module when is_atom(module) -> model in module_available_models(module)
+      _ -> false
+    end
+  rescue
+    _ -> false
+  catch
+    _, _ -> false
+  end
+
+  defp module_available_models(module) do
+    if Code.ensure_loaded?(module) and function_exported?(module, :available_models, 0) do
+      module.available_models()
+    else
+      []
+    end
+  rescue
+    _ -> []
+  catch
+    _, _ -> []
+  end
 
   defp catalog_model_known?(provider, model) do
     (safe_catalog_model(provider, model) || safe_catalog_find(model)) != nil
