@@ -16,6 +16,7 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
   alias OptimalSystemAgent.Providers.Resilience
   alias OptimalSystemAgent.Agent.Trajectory
   alias OptimalSystemAgent.Agent.Loop.ReasoningWatchdog
+  alias OptimalSystemAgent.Agent.Loop.DeltaCoalescer
   alias OptimalSystemAgent.Utils.Mojibake
 
   # If no streaming token arrives for this long, the connection is treated as
@@ -331,7 +332,7 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
   # PubSub bridge the TUI reads. Factored out of the `:text_delta` callback arm
   # so the arm can skip it when the stateful mojibake repair held the whole
   # delta back as an incomplete sequence.
-  defp emit_text_delta(text, session_id, message_id, heartbeat) do
+  defp emit_text_delta(text, session_id, message_id, heartbeat, coalescer \\ nil) do
     _ = heartbeat
 
     # One-way door: this byte is about to be on the user's screen. Past this
@@ -370,8 +371,19 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
     # streamed answer.
     maybe_observe_text(session_id, accumulated)
 
-    broadcast_text_delta(text, session_id, message_id)
+    case coalescer do
+      nil -> broadcast_text_delta(text, session_id, message_id)
+      pid -> DeltaCoalescer.push(pid, :text, text)
+    end
   end
+
+  @doc false
+  # Broadcast bridge for coalesced stream deltas (`DeltaCoalescer`).
+  def broadcast_stream_event(:text, session_id, message_id, text),
+    do: broadcast_text_delta(text, session_id, message_id)
+
+  def broadcast_stream_event(:thinking, session_id, _message_id, text),
+    do: broadcast_thinking_delta(session_id, text)
 
   @doc """
   Put a generation's answer text on screen after the fact — the other half of
@@ -388,7 +400,8 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
 
   def release_held_text(_session_id, _text), do: :ok
 
-  defp broadcast_text_delta(text, session_id, message_id) do
+  @doc false
+  def broadcast_text_delta(text, session_id, message_id) do
     Bus.emit(:system_event, %{
       event: :streaming_token,
       session_id: session_id,
@@ -503,11 +516,19 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
   # .env dumps, Authorization headers, key material. It lands in terminal
   # scrollback and in persisted session state, so it gets the same redaction
   # every other user-visible provider text gets.
-  defp emit_thinking_delta("", _session_id), do: :ok
+  defp emit_thinking_delta("", _session_id, _coalescer), do: :ok
 
-  defp emit_thinking_delta(text, session_id) do
+  defp emit_thinking_delta(text, session_id, coalescer) do
     text = Trajectory.redact(text)
 
+    case coalescer do
+      nil -> broadcast_thinking_delta(session_id, text)
+      pid -> DeltaCoalescer.push(pid, :thinking, text)
+    end
+  end
+
+  @doc false
+  def broadcast_thinking_delta(session_id, text) do
     Bus.emit(:system_event, %{
       event: :thinking_delta,
       session_id: session_id,
@@ -824,6 +845,11 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
     # a second one mid-answer.
     message_id = ensure_message_id(session_id)
 
+    # Coalesce per-delta Bus/PubSub broadcasts on a short window (SP-11).
+    # Internal accumulators (ETS partial buffer, provider accumulator, output
+    # one-way-door) stay per-delta; only the external broadcast is batched.
+    coalescer = DeltaCoalescer.start(session_id, message_id)
+
     # WS5 — reset this session's partial-text buffer for the new stream so an
     # interrupt persists only THIS stream's text.
     try do
@@ -887,7 +913,7 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
         # so we neither broadcast an empty token nor burn the retry budget on
         # output the user has not actually seen yet.
         if text != "" and not hold_text do
-          emit_text_delta(text, session_id, message_id, heartbeat)
+          emit_text_delta(text, session_id, message_id, heartbeat, coalescer)
           watchdog_observe(session_id, caller, :text, text)
         end
 
@@ -906,7 +932,7 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
             flushed = Mojibake.flush(carry)
 
             if flushed != "" and not hold_text,
-              do: emit_text_delta(flushed, session_id, message_id, heartbeat)
+              do: emit_text_delta(flushed, session_id, message_id, heartbeat, coalescer)
         end
 
         Process.delete({:moji_carry, session_id})
@@ -919,10 +945,15 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
             :ok
 
           think_carry ->
-            think_carry |> Mojibake.flush() |> emit_thinking_delta(session_id)
+            think_carry |> Mojibake.flush() |> emit_thinking_delta(session_id, coalescer)
         end
 
         Process.delete({:moji_think_carry, session_id})
+
+        # Deliver everything coalesced before the terminal result leaves this
+        # callback, so the client always sees all text ahead of the answer/done
+        # events.
+        DeltaCoalescer.flush(coalescer)
 
         # Clear this stream's phase guards so a reused stream-task process starts
         # the next stream's phase machine clean (mirrors the moji-carry deletes).
@@ -995,7 +1026,7 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
         Process.put({:moji_think_carry, session_id}, think_carry)
 
         if text != "" do
-          emit_thinking_delta(text, session_id)
+          emit_thinking_delta(text, session_id, coalescer)
           watchdog_observe(session_id, caller, :reasoning, text)
         end
 
@@ -1325,6 +1356,10 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
     after
       0 -> :ok
     end
+
+    # Flush any coalesced deltas (covers cancel/timeout/error exits too) and
+    # retire the coalescer process before returning.
+    DeltaCoalescer.stop(coalescer)
 
     # Record provider telemetry
     stream_duration =

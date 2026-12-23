@@ -17,6 +17,7 @@ defmodule OptimalSystemAgent.Providers.Ollama do
 
   require Logger
 
+  alias OptimalSystemAgent.Providers.StreamAccum
   alias OptimalSystemAgent.Providers.ThinkStreamParser
   alias OptimalSystemAgent.Providers.ToolBoundarySpace
   alias OptimalSystemAgent.Providers.ToolCallDedup
@@ -363,7 +364,7 @@ defmodule OptimalSystemAgent.Providers.Ollama do
 
       result =
         cloud_stream_loop(port, callback, %{
-          content: "",
+          content_chunks: [],
           tool_calls: [],
           usage: %{},
           # Reassembly buffer for NDJSON lines longer than the port's `{:line,
@@ -517,11 +518,12 @@ defmodule OptimalSystemAgent.Providers.Ollama do
             # Some models (e.g. nemotron cloud) send all content in the done:true chunk
             # rather than via intermediate streaming chunks. Fall back to that if needed.
             final_content_from_chunk = get_in(resp, ["message", "content"]) || ""
+            accumulated_content = StreamAccum.content(acc)
 
             accumulated =
-              if acc.content == "" and final_content_from_chunk != "",
+              if accumulated_content == "" and final_content_from_chunk != "",
                 do: final_content_from_chunk,
-                else: acc.content
+                else: accumulated_content
 
             # Drain any tag tail the splitter was holding so trailing characters
             # are never lost from the live display at end-of-stream.
@@ -640,7 +642,7 @@ defmodule OptimalSystemAgent.Providers.Ollama do
         # indefinitely on its receive loop).
         acc = resolve_held_content(acc, acc.tool_calls != [], callback)
         flush_think(acc, callback)
-        content = Text.strip_thinking_tokens(acc.content)
+        content = Text.strip_thinking_tokens(StreamAccum.content(acc))
 
         callback.(
           {:done,
@@ -687,7 +689,7 @@ defmodule OptimalSystemAgent.Providers.Ollama do
     send(self(), {ref, {:exit_status, Keyword.get(opts, :exit_status, 0)}})
 
     init_acc = %{
-      content: "",
+      content_chunks: [],
       tool_calls: [],
       usage: %{},
       partial: "",
@@ -736,7 +738,7 @@ defmodule OptimalSystemAgent.Providers.Ollama do
 
     Process.put(stream_key, %{
       buffer: "",
-      content: "",
+      content_chunks: [],
       tool_calls: [],
       usage: %{},
       # Terminal `done_reason` from the final NDJSON chunk ("stop" | "length").
@@ -1623,12 +1625,13 @@ defmodule OptimalSystemAgent.Providers.Ollama do
   def finalize_stream(acc, callback) do
     acc = resolve_held_content(acc, acc.tool_calls != [], callback)
     flush_think(acc, callback)
-    content = Text.strip_thinking_tokens(acc.content)
+    raw_content = StreamAccum.content(acc)
+    content = Text.strip_thinking_tokens(raw_content)
 
     tool_calls =
       if acc.tool_calls != [],
         do: acc.tool_calls,
-        else: ToolCallParsers.parse(acc.content, "ollama")
+        else: ToolCallParsers.parse(raw_content, "ollama")
 
     # Pass through usage captured from the done:true chunk (prompt_eval_count/eval_count).
     # Keys already normalised to :input_tokens/:output_tokens by process_ndjson_line.
@@ -1676,7 +1679,7 @@ defmodule OptimalSystemAgent.Providers.Ollama do
   # `acc.content`, so the persisted message, the tool-call text fallback and
   # the live view stay one string.
   defp push_content(acc, token, callback) do
-    acc = %{acc | content: acc.content <> token}
+    acc = StreamAccum.append(acc, token)
 
     {visible, acc} =
       case Map.get(acc, :think) do
@@ -1705,8 +1708,11 @@ defmodule OptimalSystemAgent.Providers.Ollama do
 
     acc =
       case {holder.held, pieces} do
-        {held, [" " <> held]} -> %{acc | content: restore_space(acc.content, held)}
-        _ -> acc
+        {held, [" " <> held]} ->
+          StreamAccum.put_content(acc, restore_space(StreamAccum.content(acc), held))
+
+        _ ->
+          acc
       end
 
     emit_visible(acc, next, pieces, callback)

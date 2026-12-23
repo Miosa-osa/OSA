@@ -36,6 +36,7 @@ defmodule OptimalSystemAgent.Providers.Anthropic do
   alias OptimalSystemAgent.Providers.AnthropicModels
   alias OptimalSystemAgent.Providers.CacheAttribution
   alias OptimalSystemAgent.Providers.PromptCache
+  alias OptimalSystemAgent.Providers.StreamAccum
   alias OptimalSystemAgent.Providers.ToolCallDedup
 
   @impl true
@@ -281,7 +282,7 @@ defmodule OptimalSystemAgent.Providers.Anthropic do
            ) do
         {:ok, %{status: 200} = resp} ->
           collect_stream(resp, callback, %{
-            content: "",
+            content_chunks: [],
             tool_calls: [],
             current_tool: nil,
             buffer: "",
@@ -357,7 +358,7 @@ defmodule OptimalSystemAgent.Providers.Anthropic do
   """
   def accumulate_stream_events(events) when is_list(events) do
     init_acc = %{
-      content: "",
+      content_chunks: [],
       tool_calls: [],
       current_tool: nil,
       buffer: "",
@@ -385,7 +386,7 @@ defmodule OptimalSystemAgent.Providers.Anthropic do
     acc = finalize_current_thinking(acc)
 
     %{
-      content: acc.content,
+      content: StreamAccum.content(acc),
       stream_incomplete: not Map.get(acc, :saw_message_stop, false),
       tool_calls: Enum.reverse(acc.tool_calls),
       stop_reason: acc.stop_reason,
@@ -438,7 +439,7 @@ defmodule OptimalSystemAgent.Providers.Anthropic do
               acc.stream_error != nil ->
                 Logger.warning("Anthropic mid-stream error: #{acc.stream_error}")
                 stage_failed_request_spend(acc)
-                {:error, {:stream_error, acc.stream_error, acc.content}}
+                {:error, {:stream_error, acc.stream_error, StreamAccum.content(acc)}}
 
               done? ->
                 acc = finalize_current_tool(acc)
@@ -452,7 +453,7 @@ defmodule OptimalSystemAgent.Providers.Anthropic do
                 # clean finish from a connection that closed before Anthropic
                 # said it was done (P2 audit gap A).
                 result = %{
-                  content: acc.content,
+                  content: StreamAccum.content(acc),
                   tool_calls: Enum.reverse(acc.tool_calls),
                   stop_reason: acc.stop_reason,
                   usage: Map.get(acc, :usage, %{}),
@@ -598,7 +599,7 @@ defmodule OptimalSystemAgent.Providers.Anthropic do
     case delta do
       %{"type" => "text_delta", "text" => text} ->
         callback.({:text_delta, text})
-        %{acc | content: acc.content <> text}
+        StreamAccum.append(acc, text)
 
       %{"type" => "thinking_delta", "thinking" => text} ->
         callback.({:thinking_delta, text})

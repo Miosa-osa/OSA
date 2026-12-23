@@ -15,6 +15,7 @@ defmodule OptimalSystemAgent.Providers.OpenAICompat do
 
   alias OptimalSystemAgent.Providers.CacheAttribution
   alias OptimalSystemAgent.Providers.ReasoningContent
+  alias OptimalSystemAgent.Providers.StreamAccum
   alias OptimalSystemAgent.Providers.ThinkStreamParser
   alias OptimalSystemAgent.Providers.ToolCallParsers
   alias OptimalSystemAgent.Utils.Text
@@ -530,7 +531,7 @@ defmodule OptimalSystemAgent.Providers.OpenAICompat do
 
     Process.put(stream_key, %{
       buffer: "",
-      content: "",
+      content_chunks: [],
       # index → %{id, name, arguments_json}
       tool_calls: %{},
       usage: %{},
@@ -619,7 +620,7 @@ defmodule OptimalSystemAgent.Providers.OpenAICompat do
 
     init_acc = %{
       buffer: "",
-      content: "",
+      content_chunks: [],
       tool_calls: %{},
       usage: %{},
       finish_reason: nil,
@@ -649,7 +650,7 @@ defmodule OptimalSystemAgent.Providers.OpenAICompat do
 
     init_acc = %{
       buffer: "",
-      content: "",
+      content_chunks: [],
       tool_calls: %{},
       usage: %{},
       finish_reason: nil,
@@ -756,11 +757,25 @@ defmodule OptimalSystemAgent.Providers.OpenAICompat do
     acc =
       case delta do
         %{"content" => text} when is_binary(text) and text != "" ->
-          full = acc.content <> text
+          # Detect XML tool-call markup across the accumulated stream without
+          # rebuilding the whole string per delta: keep a sticky flag plus the
+          # last 16 bytes of previous content so a marker split across chunks
+          # ("<func" + "tion_call>") is still caught.
+          tail = Map.get(acc, :content_tail, "")
+          combined = tail <> text
+
+          xml? =
+            Map.get(acc, :xml_tool_call?, false) or xml_tool_call_content?(combined)
+
+          acc =
+            acc
+            |> StreamAccum.append(text)
+            |> Map.put(:xml_tool_call?, xml?)
+            |> Map.put(:content_tail, last_bytes(combined, 16))
 
           # Suppress XML tool-call markup from streaming output — it will be stripped in finalize
-          if xml_tool_call_content?(full) do
-            %{acc | content: full}
+          if xml? do
+            acc
           else
             # Split inline <think>…</think> reasoning out of the visible stream:
             # reasoning is routed to the thinking box, the tags + reasoning are
@@ -773,7 +788,7 @@ defmodule OptimalSystemAgent.Providers.OpenAICompat do
             # Inline-tag reasoning lands in the same `:reasoning` accumulator as
             # the native channel, so `:reasoning` means the same thing whichever
             # dialect the backend speaks.
-            %{acc | content: full, think: think_state}
+            %{acc | think: think_state}
             |> Map.put(:reasoning, Map.get(acc, :reasoning, "") <> thinking)
             |> stamp_visible_gen(visible)
           end
@@ -913,7 +928,8 @@ defmodule OptimalSystemAgent.Providers.OpenAICompat do
           acc
       end
 
-    content = Text.strip_thinking_tokens(acc.content)
+    raw_content = StreamAccum.content(acc)
+    content = Text.strip_thinking_tokens(raw_content)
 
     # Build tool_calls from accumulated deltas
     streamed_tool_calls =
@@ -939,13 +955,13 @@ defmodule OptimalSystemAgent.Providers.OpenAICompat do
         {streamed_tool_calls, content}
       else
         parsed =
-          case ToolCallParsers.parse(acc.content, model) do
-            [] -> parse_tool_calls_from_content(acc.content)
+          case ToolCallParsers.parse(raw_content, model) do
+            [] -> parse_tool_calls_from_content(raw_content)
             calls -> calls
           end
 
         if parsed != [] do
-          clean = acc.content |> strip_tool_call_markup() |> Text.strip_thinking_tokens()
+          clean = raw_content |> strip_tool_call_markup() |> Text.strip_thinking_tokens()
           {parsed, clean}
         else
           {[], content}
@@ -1650,6 +1666,12 @@ defmodule OptimalSystemAgent.Providers.OpenAICompat do
   end
 
   defp xml_tool_call_content?(_), do: false
+
+  # Last `n` bytes of a binary (byte-safe; used only for ASCII marker scanning).
+  defp last_bytes(bin, n) when is_binary(bin) and is_integer(n) and n > 0 do
+    size = byte_size(bin)
+    if size <= n, do: bin, else: binary_part(bin, size - n, n)
+  end
 
   # --- Private helpers ---
 
