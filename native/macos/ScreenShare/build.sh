@@ -53,6 +53,9 @@ swiftc \
     -framework CoreMedia \
     -framework CoreVideo \
     -framework Network \
+    -framework AppKit \
+    -framework ImageIO \
+    -framework CoreGraphics \
     "${SRC_DIR}/Lifetime.swift" \
     "${SRC_DIR}/FrameEncoder.swift" \
     "${SRC_DIR}/VncServer.swift" \
@@ -62,6 +65,7 @@ swiftc \
     "${SRC_DIR}/KeyMapping.swift" \
     "${SRC_DIR}/CaptureSession.swift" \
     "${SRC_DIR}/Config.swift" \
+    "${SRC_DIR}/OneShotCapture.swift" \
     "${SRC_DIR}/main.swift" \
     -o "${BINARY}"
 

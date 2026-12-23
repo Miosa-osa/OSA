@@ -35,9 +35,10 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Tool do
 
   @impl true
   def description do
-    "Control the desktop with semantic accessibility refs first; use screenshots and " <>
-      "coordinates only when the UI has no usable accessibility tree. Batch several steps " <>
-      "in one `act` call and wait for UI changes with `wait_for`/`settle` instead of sleeping."
+    "Control the desktop with semantic accessibility refs and grounded labels first; use " <>
+      "screenshots and coordinates only when the UI has no usable accessibility tree. Batch " <>
+      "several steps in one `act` call, wait for UI changes with `wait_for`/`settle` instead of " <>
+      "sleeping, and use `zoom` to inspect small regions."
   end
 
   @impl true
@@ -200,6 +201,16 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Tool do
           "type" => "boolean",
           "description" =>
             "Set true ONLY after the user explicitly confirmed a consequential action (pay, send, delete, submit, confirm)"
+        },
+        "frame" => %{
+          "type" => "string",
+          "description" =>
+            "For zoom: optional frame id returned by screenshot; defaults to the most recent frame"
+        },
+        "label" => %{
+          "type" => "string",
+          "description" =>
+            "Optional human-readable target label (used by policy context for checkout/permission checks)"
         }
       },
       "required" => ["action"]
@@ -247,7 +258,8 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Tool do
              "wait",
              "wait_for",
              "settle",
-             "find"
+             "find",
+             "zoom"
            ],
       do: true
 

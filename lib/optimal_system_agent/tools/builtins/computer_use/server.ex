@@ -29,17 +29,28 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
     # screenshot action after normalization; 1.0 when no screenshot was taken
     # or the adapter has no display metadata.
     coord_scale: %{x: 1.0, y: 1.0},
+    coord_origin: %{x: 0.0, y: 0.0},
     # Guard rails: recent {action, args_hash, result_hash} tuples for doom-loop
     # detection, and a flag set when a mutating action ended with an uncertain
     # error (timeout/unavailable) that forces an observation before the next
     # mutation.
     action_history: [],
-    needs_observe: false
+    needs_observe: false,
+    # Frame lease id of the last screenshot (retained in ComputerUse.Frame ETS
+    # for 30 s; used by zoom and click-miss self-heal).
+    last_frame_id: nil,
+    # Last missed-click area {x, y, count} in frame-normalized coordinates.
+    last_miss: nil,
+    # Latest OS context (for checkout / permission-dialog policy decisions).
+    last_window_title: nil,
+    last_app: nil,
+    last_url: nil,
+    ground_counter: 0
   ]
 
   @read_only_actions ~w(screenshot get_tree snapshot list_apps list_windows
                         list_surfaces list_tabs cursor cursor_position
-                        clipboard_get wait wait_for settle find)
+                        clipboard_get wait wait_for settle find zoom)
 
   @doom_reflect_at 2
   @doom_halt_at 4
@@ -104,11 +115,20 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
           "uncertain error (timeout/unavailable). Call screenshot, get_tree, or find to " <>
           "observe the screen before acting again."}, state}
     else
-      case policy_gate(action, params, state) do
-        :ok ->
-          {result, state} = dispatch(action, params, state)
-          {result, state} = post_action_guards(action, params, result, state)
-          {:reply, result, state}
+      case resolve_target_if_label(action, params, state) do
+        {:ok, params, state} ->
+          {os_before, state} = maybe_os_state(state, mutating?(action))
+
+          case policy_gate(action, params, state) do
+            :ok ->
+              {result, state} = dispatch(action, params, state)
+              {result, state} = verify_and_self_heal(action, params, result, os_before, state)
+              {result, state} = post_action_guards(action, params, result, state)
+              {:reply, result, state}
+
+            {:error, reason} ->
+              {:reply, {:error, reason}, state}
+          end
 
         {:error, reason} ->
           {:reply, {:error, reason}, state}
@@ -146,18 +166,66 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
   # ── Dispatch ────────────────────────────────────────────────────────
 
   defp dispatch("screenshot", params, state) do
-    case state.adapter.screenshot(params) do
-      {:ok, path} ->
-        {path, media_type, coord_scale} = normalize_screenshot(state, path, params)
-        state = %{state | coord_scale: coord_scale}
+    alias OptimalSystemAgent.Tools.Builtins.ComputerUse.{Frame, Grounding}
 
-        case File.read(path) do
+    case capture_screenshot(params, state) do
+      {:ok, cap, state} ->
+        {ax_text, state} = capture_ax_table(state)
+        ax_suffix = Frame.format_ax_table(ax_text)
+
+        frame =
+          Frame.put(%{
+            session_id: state.session_id,
+            path: cap.path,
+            media_type: cap.media_type,
+            image_width: cap.width,
+            image_height: cap.height,
+            logical_x: cap.logical_x,
+            logical_y: cap.logical_y,
+            logical_width: cap.logical_width,
+            logical_height: cap.logical_height,
+            scale: cap.scale,
+            coord_scale_x: cap.coord_scale_x,
+            coord_scale_y: cap.coord_scale_y,
+            stamp: cap.stamp,
+            tone: cap.tone,
+            tone_width: cap.tone_width,
+            tone_height: cap.tone_height,
+            ax_table: ax_text,
+            window_title: state.last_window_title
+          })
+
+        state = %{
+          state
+          | coord_scale: %{x: cap.coord_scale_x, y: cap.coord_scale_y},
+            coord_origin: %{x: cap.logical_x || 0.0, y: cap.logical_y || 0.0},
+            last_frame_id: frame.id
+        }
+
+        state = bump_step(state)
+
+        case File.read(cap.path) do
           {:ok, data} ->
             b64 = Base.encode64(data)
-            {{:ok, {:image, %{media_type: media_type, data: b64, path: path}}}, bump_step(state)}
+            caption = Frame.header(frame) <> ax_suffix
+
+            {{:ok,
+              {:image,
+               %{
+                 media_type: cap.media_type,
+                 data: b64,
+                 path: cap.path,
+                 caption: caption,
+                 frame_id: frame.id,
+                 coordinate_space: "full",
+                 width: cap.width,
+                 height: cap.height,
+                 logical_width: cap.logical_width,
+                 logical_height: cap.logical_height
+               }}}, state}
 
           {:error, _} ->
-            {{:ok, "Screenshot saved to #{path} but could not read file"}, bump_step(state)}
+            {{:ok, "Screenshot saved to #{cap.path} but could not read file"}, state}
         end
 
       {:error, _} = err ->
@@ -221,6 +289,79 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
   defp dispatch("drag", %{"x" => _, "y" => _}, state) do
     {{:error, "drag requires target coordinates: either region.x/region.y or target_x/target_y"},
      state}
+  end
+
+  defp dispatch("zoom", params, state) do
+    alias OptimalSystemAgent.Tools.Builtins.ComputerUse.{Frame, Grounding}
+
+    region = params["region"]
+
+    with {:ok, x, y, w, h} <- zoom_region(region),
+         frame when not is_nil(frame) <- zoom_frame(params, state),
+         {:ok, crop} <- zoom_crop(frame, x, y, w, h, state) do
+      state = bump_step(state)
+
+      caption =
+        "Zoom crop of frame #{frame.id}: region (#{x},#{y},#{w},#{h}) in full-frame logical " <>
+          "coordinates. Coordinates in this zoom image map to the full frame: " <>
+          "frame_x = #{x} + zoom_x * #{w}/#{crop.width}, " <>
+          "frame_y = #{y} + zoom_y * #{h}/#{crop.height}. " <>
+          "Act on parent frame #{frame.id} (zoom is non-evidence)."
+
+      zoom_frame =
+        Frame.put(%{
+          session_id: state.session_id,
+          parent_frame_id: frame.id,
+          is_zoom: true,
+          path: crop.path,
+          media_type: crop.media_type,
+          image_width: crop.width,
+          image_height: crop.height,
+          logical_x: x,
+          logical_y: y,
+          logical_width: w,
+          logical_height: h,
+          coord_scale_x: w / max(crop.width, 1),
+          coord_scale_y: h / max(crop.height, 1),
+          stamp: nil,
+          tone: nil
+        })
+
+      mapping = %{
+        origin_x: x,
+        origin_y: y,
+        width: w,
+        height: h,
+        parent_frame_id: frame.id,
+        zoom_width: crop.width,
+        zoom_height: crop.height
+      }
+
+      {{:ok,
+        {:image,
+         %{
+           media_type: crop.media_type,
+           data: crop.data,
+           path: crop.path,
+           caption: caption,
+           frame_id: zoom_frame.id,
+           parent_frame_id: frame.id,
+           coordinate_space: "full",
+           region: %{x: x, y: y, width: w, height: h},
+           mapping: mapping,
+           is_zoom: true
+         }}}, state}
+    else
+      nil ->
+        {{:error, "The window changed or the frame expired. Observe it again before acting."},
+         state}
+
+      {:error, _} = err ->
+        {err, state}
+
+      _ ->
+        {{:error, "zoom requires region {x, y, width, height} in logical coordinates"}, state}
+    end
   end
 
   defp dispatch("get_tree", params, state) do
@@ -536,19 +677,13 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
 
   defp dispatch("find", %{"text" => query} = params, state)
        when is_binary(query) and query != "" do
-    alias OptimalSystemAgent.Tools.Builtins.ComputerUse.Accessibility
+    alias OptimalSystemAgent.Tools.Builtins.ComputerUse.{Accessibility, Grounding}
 
     limit = clamp_int(params["limit"], 5, 1, 20)
 
-    tree_result =
-      if targeted_snapshot?(params) and exports?(state.adapter, :snapshot, 1) do
-        state.adapter.snapshot(params)
-      else
-        state.adapter.get_tree()
-      end
-
-    case tree_result do
-      {:ok, raw_elements} ->
+    case fetch_scan_for_grounding(params, state) do
+      {:ok, raw_elements, meta, state} ->
+        state = maybe_update_title(state, meta["title"])
         parsed = Accessibility.parse_tree(raw_elements)
         {tree_text, refs} = Accessibility.assign_refs(parsed, tree_opts(params))
         now = System.monotonic_time(:millisecond)
@@ -557,11 +692,65 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
           state
           | last_tree: tree_text,
             tree_fetched_at: now,
-            element_refs: refs,
+            element_refs: Map.merge(state.element_refs, refs),
             tree_scope: tree_scope(params)
         }
 
-        matches = Accessibility.find_elements(parsed, query, role: params["role"], limit: limit)
+        role_filter = params["role"]
+
+        filtered =
+          Enum.filter(parsed, fn elem ->
+            is_nil(role_filter) or role_filter == "" or
+              String.downcase(to_string(elem.role)) == String.downcase(to_string(role_filter))
+          end)
+
+        scored =
+          filtered
+          |> Enum.map(fn elem ->
+            score = Grounding.AX.score_element(query, elem)
+
+            threshold =
+              if Grounding.AX.interactive?(elem),
+                do: 0.55,
+                else: 0.85
+
+            if score >= threshold, do: {score, elem}, else: nil
+          end)
+          |> Enum.reject(&is_nil/1)
+
+        scored =
+          case Grounding.AX.ground_label(query, parsed, max_items: 150) do
+            %{element: winner, score: score} ->
+              original =
+                Enum.find(parsed, fn e ->
+                  e.role == winner.role and e.name == winner.name and e.x == winner.x and
+                    e.y == winner.y and e.width == winner.width and e.height == winner.height
+                end) || winner
+
+              if role_filter in [nil, ""] or
+                   String.downcase(to_string(original.role)) ==
+                     String.downcase(to_string(role_filter)) do
+                if Enum.any?(scored, fn {_s, e} -> e == original end) do
+                  scored
+                else
+                  [{score, original} | scored]
+                end
+              else
+                scored
+              end
+
+            _ ->
+              scored
+          end
+
+        matches =
+          scored
+          |> Enum.sort_by(fn {score, elem} ->
+            {-score, if(Grounding.AX.interactive?(elem), do: 0, else: 1),
+             Grounding.AX.element_area(elem), elem.y, elem.x}
+          end)
+          |> Enum.take(limit)
+
         hash = Accessibility.tree_hash(tree_text)
 
         if matches == [] do
@@ -716,6 +905,519 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
     Enum.any?([params["window_id"], params["app"]], &(is_binary(&1) and &1 != ""))
   end
 
+  # ── Native grounding, frame leases, verification ────────────────────
+
+  @miss_hint "Click produced no OS state change; inspect this zoomed crop around your click and adjust target coordinates."
+  @reflection_hint "Consecutive clicks at this area produced no OS state change; do not blindly repeat the same click—run observe for a fresh screenshot or click by AX #N ref/label instead."
+  @same_area_miss_radius 0.06
+
+  defp click_like?(action),
+    do: action in ~w(click double_click right_click triple_click middle_click left_click)
+
+  defp resolve_target_if_label(action, %{"target" => target} = params, state)
+       when action in ~w(click double_click right_click triple_click set_value scroll_to) and
+              is_binary(target) and target != "" do
+    cond do
+      Map.has_key?(state.element_refs, target) ->
+        {:ok, params, state}
+
+      # Unknown internal refs stay unresolved so dispatch returns "Unknown element ref".
+      Regex.match?(~r/^(?:e|g)\d+$/, target) ->
+        {:ok, params, state}
+
+      true ->
+        do_resolve_label(target, params, state, 0)
+    end
+  end
+
+  defp resolve_target_if_label(_action, params, state), do: {:ok, params, state}
+
+  defp do_resolve_label(target, params, state, attempt) do
+    alias OptimalSystemAgent.Tools.Builtins.ComputerUse.{Accessibility, Grounding}
+
+    case fetch_scan_for_grounding(params, state) do
+      {:ok, raw_elements, meta, state} ->
+        state = maybe_update_title(state, meta["title"])
+        parsed = Accessibility.parse_tree(raw_elements)
+
+        case Grounding.AX.ground_label(target, parsed) do
+          %{element: element} ->
+            ref = "g#{state.ground_counter + 1}"
+
+            state = %{
+              state
+              | element_refs: Map.put(state.element_refs, ref, element),
+                ground_counter: state.ground_counter + 1
+            }
+
+            {:ok, Map.put(params, "target", ref), state}
+
+          nil ->
+            {:error,
+             "Could not ground target #{inspect(target)} in the current accessibility tree. " <>
+               "Run get_tree or screenshot, or pass coordinates."}
+        end
+
+      {:error, reason} ->
+        retry? =
+          attempt == 0 and
+            not Grounding.AX.sensitive_auto_reground?(target) and
+            Regex.match?(
+              ~r/expired|stale|changed|unavailable|timed? ?out|not found/i,
+              to_string(reason)
+            )
+
+        if retry? do
+          # Stale-frame auto re-ground: one fresh observation, skipped for sensitive targets.
+          do_resolve_label(target, params, state, 1)
+        else
+          {:error, "Could not ground target #{inspect(target)}: #{reason}"}
+        end
+    end
+  end
+
+  defp fetch_scan_for_grounding(params, state) do
+    try do
+      if exports?(state.adapter, :scan, 1) do
+        case state.adapter.scan(params) do
+          {:ok, %{"elements" => elements} = meta} when is_list(elements) ->
+            {:ok, elements, meta, state}
+
+          {:ok, list} when is_list(list) ->
+            {:ok, list, %{}, state}
+
+          {:error, _} = err ->
+            err
+
+          other ->
+            {:error, "Accessibility scan returned an unexpected result: #{inspect(other)}"}
+        end
+      else
+        tree_result =
+          if targeted_snapshot?(params) and exports?(state.adapter, :snapshot, 1) do
+            state.adapter.snapshot(params)
+          else
+            state.adapter.get_tree()
+          end
+
+        case tree_result do
+          {:ok, elements} when is_list(elements) ->
+            {:ok, elements, %{}, state}
+
+          {:error, _} = err ->
+            err
+
+          other ->
+            {:error, "Accessibility snapshot returned an unexpected result: #{inspect(other)}"}
+        end
+      end
+    rescue
+      e -> {:error, "Accessibility scan failed: #{Exception.message(e)}"}
+    catch
+      _, reason -> {:error, "Accessibility scan failed: #{inspect(reason)}"}
+    end
+  end
+
+  defp maybe_update_title(state, title) when is_binary(title) and title != "",
+    do: %{state | last_window_title: title}
+
+  defp maybe_update_title(state, _title), do: state
+
+  defp maybe_os_state(state, true) do
+    if exports?(state.adapter, :os_state, 0) do
+      try do
+        case state.adapter.os_state() do
+          {:ok, map} when is_map(map) ->
+            title = map[:window_title] || map["window_title"]
+            app = map[:focused_app] || map["focused_app"] || map[:app] || map["app"]
+
+            state = %{
+              state
+              | last_window_title:
+                  if(is_binary(title) and title != "", do: title, else: state.last_window_title),
+                last_app: if(is_binary(app) and app != "", do: app, else: state.last_app)
+            }
+
+            {map, state}
+
+          _ ->
+            {nil, state}
+        end
+      rescue
+        _ -> {nil, state}
+      catch
+        _, _ -> {nil, state}
+      end
+    else
+      {nil, state}
+    end
+  end
+
+  defp maybe_os_state(state, _), do: {nil, state}
+
+  defp verify_and_self_heal(action, params, result, before, state) do
+    alias OptimalSystemAgent.Tools.Builtins.ComputerUse.Verification
+
+    if is_nil(before) or not mutating?(action) do
+      {result, state}
+    else
+      {after_os, state} = maybe_os_state(state, true)
+
+      case after_os do
+        nil ->
+          {result, state}
+
+        after_os ->
+          verification = Verification.verify_outcome(before, after_os)
+
+          if verification.changed do
+            state = if click_like?(action), do: %{state | last_miss: nil}, else: state
+            {append_verified(result, verification.reasons), state}
+          else
+            if click_like?(action) do
+              handle_click_miss(action, params, result, state)
+            else
+              {result, state}
+            end
+          end
+      end
+    end
+  end
+
+  defp append_verified({:ok, msg}, reasons) when is_binary(msg) do
+    {:ok, msg <> ". Verified via OS state (#{Enum.join(reasons, ", ")})."}
+  end
+
+  defp append_verified(result, _reasons), do: result
+
+  defp handle_click_miss(action, params, result, state) do
+    alias OptimalSystemAgent.Tools.Builtins.ComputerUse.Frame
+
+    with {:ok, msg} when is_binary(msg) <- result,
+         %{} = frame <- state.last_frame_id && Frame.get(state.last_frame_id),
+         {px, py} when is_number(px) and is_number(py) <- click_point(action, params, state) do
+      lx = frame[:logical_x] || 0
+      ly = frame[:logical_y] || 0
+      lw = frame[:logical_width] || frame[:image_width] || 1
+      lh = frame[:logical_height] || frame[:image_height] || 1
+      nx = clamp_float((px - lx) / max(lw, 1), 0.0, 1.0)
+      ny = clamp_float((py - ly) / max(lh, 1), 0.0, 1.0)
+
+      {state, count} = update_miss(state, nx, ny)
+      hint = if count >= 2, do: @reflection_hint, else: @miss_hint
+
+      case build_miss_crop(frame, nx, ny, hint, state) do
+        {:ok, image_map} ->
+          {{:ok, {:image, image_map}}, state}
+
+        :error ->
+          if count >= 2 do
+            {{:ok, msg <> " " <> hint}, state}
+          else
+            {result, state}
+          end
+      end
+    else
+      _ -> {result, state}
+    end
+  end
+
+  defp click_point(_action, %{"target" => ref}, state) when is_binary(ref) do
+    case Map.get(state.element_refs, ref) do
+      %{x: x, y: y, width: w, height: h} when is_number(w) and is_number(h) and w > 0 and h > 0 ->
+        {x + w / 2, y + h / 2}
+
+      %{x: x, y: y} when is_number(x) and is_number(y) ->
+        {x, y}
+
+      _ ->
+        nil
+    end
+  end
+
+  defp click_point(_action, %{"x" => x, "y" => y}, state)
+       when is_number(x) and is_number(y) do
+    scale_point(x, y, state)
+  end
+
+  defp click_point(_action, _params, _state), do: nil
+
+  defp update_miss(state, nx, ny) do
+    count =
+      case state.last_miss do
+        %{x: lx, y: ly, count: count} ->
+          dist = :math.sqrt(:math.pow(nx - lx, 2) + :math.pow(ny - ly, 2))
+          if dist <= @same_area_miss_radius, do: count + 1, else: 1
+
+        _ ->
+          1
+      end
+
+    {%{state | last_miss: %{x: nx, y: ny, count: count}}, count}
+  end
+
+  defp build_miss_crop(frame, nx, ny, hint, state) do
+    alias OptimalSystemAgent.Tools.Builtins.ComputerUse.Frame
+
+    path = frame[:path]
+    iw = frame[:image_width]
+    ih = frame[:image_height]
+
+    if is_binary(path) and File.regular?(path) and is_integer(iw) and is_integer(ih) and
+         iw > 0 and ih > 0 and exports?(state.adapter, :crop, 3) do
+      ref_size = %{
+        width: frame[:logical_width] || iw,
+        height: frame[:logical_height] || ih
+      }
+
+      rect = Frame.compute_centered_crop_rect(%{x: nx, y: ny}, ref_size)
+
+      crop_rect = %{
+        x: rect.x * iw,
+        y: rect.y * ih,
+        width: rect.width * iw,
+        height: rect.height * ih
+      }
+
+      try do
+        case state.adapter.crop(path, crop_rect, fit_edge: 320, quality: 0.85) do
+          {:ok, crop} ->
+            data = crop_data(crop)
+
+            if is_binary(data) do
+              caption =
+                hint <>
+                  " Coordinate mapping: origin=(#{Float.round(rect.x, 3)}, #{Float.round(rect.y, 3)}), " <>
+                  "size=(#{Float.round(rect.width, 3)}, #{Float.round(rect.height, 3)}) " <>
+                  "in parent frame #{frame.id}; parent_frame_id=#{frame.id}."
+
+              {:ok,
+               %{
+                 media_type: crop[:media_type] || "image/jpeg",
+                 data: data,
+                 path: crop[:path] || path,
+                 caption: caption,
+                 hint: hint,
+                 auto_zoom_retry: true,
+                 parent_frame_id: frame.id,
+                 coordinate_space: "full",
+                 coordinate_mapping: %{
+                   origin_x: rect.x,
+                   origin_y: rect.y,
+                   width: rect.width,
+                   height: rect.height,
+                   parent_frame_id: frame.id
+                 }
+               }}
+            else
+              :error
+            end
+
+          _ ->
+            :error
+        end
+      rescue
+        _ -> :error
+      catch
+        _, _ -> :error
+      end
+    else
+      :error
+    end
+  end
+
+  defp crop_data(%{data: data}) when is_binary(data), do: data
+
+  defp crop_data(%{path: path}) when is_binary(path) do
+    case File.read(path) do
+      {:ok, bin} -> Base.encode64(bin)
+      _ -> nil
+    end
+  end
+
+  defp crop_data(_), do: nil
+
+  defp zoom_region(%{"x" => x, "y" => y, "width" => w, "height" => h})
+       when is_number(x) and is_number(y) and is_number(w) and is_number(h) and w > 0 and h > 0 do
+    {:ok, x * 1.0, y * 1.0, w * 1.0, h * 1.0}
+  end
+
+  defp zoom_region(_),
+    do: {:error, "zoom requires region {x, y, width, height} with positive width and height"}
+
+  defp zoom_frame(params, state) do
+    alias OptimalSystemAgent.Tools.Builtins.ComputerUse.Frame
+
+    frame =
+      case params["frame"] do
+        id when is_binary(id) and id != "" ->
+          Frame.get(id)
+
+        _ ->
+          if(state.last_frame_id,
+            do: Frame.get(state.last_frame_id),
+            else: Frame.latest(state.session_id)
+          )
+      end
+
+    if frame && Map.get(frame, :is_zoom, false), do: nil, else: frame
+  end
+
+  defp zoom_crop(frame, x, y, w, h, state) do
+    path = frame[:path]
+    iw = frame[:image_width]
+    ih = frame[:image_height]
+    lw = frame[:logical_width] || iw
+    lh = frame[:logical_height] || ih
+    lx = frame[:logical_x] || 0
+    ly = frame[:logical_y] || 0
+
+    cond do
+      not (is_binary(path) and File.regular?(path)) ->
+        {:error, "The window changed or the frame expired. Observe it again before acting."}
+
+      not exports?(state.adapter, :crop, 3) ->
+        {:error,
+         "zoom is not supported by #{inspect(state.adapter)} (image cropping unavailable)"}
+
+      not (is_integer(iw) and is_integer(ih) and iw > 0 and ih > 0) ->
+        {:error, "Frame has no image geometry; take a fresh screenshot."}
+
+      true ->
+        sx = iw / max(lw, 1)
+        sy = ih / max(lh, 1)
+        px1 = clamp_float((x - lx) * sx, 0.0, iw * 1.0)
+        py1 = clamp_float((y - ly) * sy, 0.0, ih * 1.0)
+        px2 = clamp_float((x + w - lx) * sx, 0.0, iw * 1.0)
+        py2 = clamp_float((y + h - ly) * sy, 0.0, ih * 1.0)
+        cw = px2 - px1
+        ch = py2 - py1
+
+        if cw < 1 or ch < 1 do
+          {:error, "zoom region is outside the frame"}
+        else
+          case state.adapter.crop(path, %{x: px1, y: py1, width: cw, height: ch},
+                 fit_edge: 1568,
+                 quality: 0.85
+               ) do
+            {:ok, crop} ->
+              data = crop_data(crop)
+
+              if is_binary(data) do
+                {:ok,
+                 %{
+                   path: crop[:path] || path,
+                   media_type: crop[:media_type] || "image/jpeg",
+                   width: crop[:width] || round(cw),
+                   height: crop[:height] || round(ch),
+                   data: data
+                 }}
+              else
+                {:error, "zoom crop could not be read"}
+              end
+
+            {:error, _} = err ->
+              err
+          end
+        end
+    end
+  end
+
+  defp capture_screenshot(params, state) do
+    if exports?(state.adapter, :capture, 1) do
+      case state.adapter.capture(params) do
+        {:ok, cap} ->
+          {:ok, normalize_cap(cap), state}
+
+        {:error, _} ->
+          legacy_screenshot(params, state)
+      end
+    else
+      legacy_screenshot(params, state)
+    end
+  end
+
+  defp legacy_screenshot(params, state) do
+    case state.adapter.screenshot(params) do
+      {:ok, path} ->
+        {path, media_type, coord_scale, dims} = normalize_screenshot(state, path, params)
+
+        cap = %{
+          path: path,
+          media_type: media_type,
+          width: dims.image_width,
+          height: dims.image_height,
+          logical_x: dims.logical_x,
+          logical_y: dims.logical_y,
+          logical_width: dims.logical_width,
+          logical_height: dims.logical_height,
+          scale: dims.scale || 1.0,
+          coord_scale_x: coord_scale.x,
+          coord_scale_y: coord_scale.y,
+          stamp: dims.stamp,
+          tone: dims.tone,
+          tone_width: dims.tone_width || 128,
+          tone_height: dims.tone_height || 128
+        }
+
+        {:ok, cap, state}
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  defp normalize_cap(cap) do
+    iw = cap[:width] || 0
+    ih = cap[:height] || 0
+    lw = cap[:logical_width] || iw
+    lh = cap[:logical_height] || ih
+
+    %{
+      path: cap[:path],
+      media_type: cap[:media_type] || "image/jpeg",
+      width: iw,
+      height: ih,
+      logical_x: cap[:logical_x] || 0,
+      logical_y: cap[:logical_y] || 0,
+      logical_width: lw,
+      logical_height: lh,
+      scale: cap[:scale] || 1.0,
+      coord_scale_x: cap[:coord_scale_x] || if(iw > 0, do: lw / iw, else: 1.0),
+      coord_scale_y: cap[:coord_scale_y] || if(ih > 0, do: lh / ih, else: 1.0),
+      stamp: cap[:stamp],
+      tone: cap[:tone],
+      tone_width: cap[:tone_width] || 128,
+      tone_height: cap[:tone_height] || 128
+    }
+  end
+
+  defp capture_ax_table(state) do
+    alias OptimalSystemAgent.Tools.Builtins.ComputerUse.{Accessibility, Grounding}
+
+    try do
+      if exports?(state.adapter, :scan, 1) do
+        case state.adapter.scan(%{}) do
+          {:ok, %{"elements" => elements} = meta} when is_list(elements) ->
+            parsed = Accessibility.parse_tree(elements)
+            text = Grounding.AX.format_elements(parsed, 150).text
+            {text, maybe_update_title(state, meta["title"])}
+
+          _ ->
+            {"", state}
+        end
+      else
+        {"", state}
+      end
+    rescue
+      _ -> {"", state}
+    catch
+      _, _ -> {"", state}
+    end
+  end
+
+  defp clamp_float(v, lo, hi), do: min(hi, max(lo, v * 1.0))
+
   # ── Helpers ─────────────────────────────────────────────────────────
 
   # Any mutating action invalidates the cached rendering. Keep refs so a plan
@@ -740,9 +1442,15 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
   # is normalized to logical-point dimensions (capped), so multiply by the
   # stored factor to get OS points. AX-derived targets bypass this (they are
   # already logical points).
-  defp scale_point(x, y, %{coord_scale: %{x: sx, y: sy}})
+  defp scale_point(x, y, %{coord_scale: %{x: sx, y: sy}} = state)
        when is_number(x) and is_number(y) do
-    if sx == 1.0 and sy == 1.0, do: {round(x), round(y)}, else: {round(x * sx), round(y * sy)}
+    origin = Map.get(state, :coord_origin) || %{x: 0.0, y: 0.0}
+
+    if sx == 1.0 and sy == 1.0 and origin.x == 0.0 and origin.y == 0.0 do
+      {round(x), round(y)}
+    else
+      {round(x * sx + origin.x), round(y * sy + origin.y)}
+    end
   end
 
   defp scale_point(x, y, _state), do: {x, y}
@@ -944,10 +1652,14 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
     alias OptimalSystemAgent.Tools.Builtins.ComputerUse.Policy
 
     {name, role} = target_identity(params, state)
+    name = name || params["label"]
 
     case Policy.review(to_string(action), params,
            target_name: name,
            target_role: role,
+           window_title: state.last_window_title,
+           url: state.last_url,
+           app: state.last_app,
            confirmed: params["confirmed"] == true
          ) do
       :allow -> :ok
@@ -972,7 +1684,27 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
   # {path, media_type, coordinate_scale}. Falls back to the raw PNG whenever
   # display metadata or the conversion is unavailable.
   defp normalize_screenshot(_state, path, %{"raw" => true}) do
-    {path, "image/png", %{x: 1.0, y: 1.0}}
+    {iw, ih} =
+      case png_dimensions(path) do
+        {:ok, w, h} -> {w, h}
+        _ -> {0, 0}
+      end
+
+    dims = %{
+      image_width: iw,
+      image_height: ih,
+      logical_x: 0,
+      logical_y: 0,
+      logical_width: iw,
+      logical_height: ih,
+      scale: 1.0,
+      stamp: nil,
+      tone: nil,
+      tone_width: 128,
+      tone_height: 128
+    }
+
+    {path, "image/png", %{x: 1.0, y: 1.0}, dims}
   end
 
   defp normalize_screenshot(state, path, params) do
@@ -1007,20 +1739,63 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
         {:ok, _, 0} ->
           if File.regular?(out) do
             _ = File.rm(path)
-            {out, "image/jpeg", %{x: lw / ow, y: lh / oh}}
+
+            dims = %{
+              image_width: ow,
+              image_height: oh,
+              logical_x: region_origin(params, :x),
+              logical_y: region_origin(params, :y),
+              logical_width: lw,
+              logical_height: lh,
+              scale: 1.0,
+              stamp: nil,
+              tone: nil,
+              tone_width: 128,
+              tone_height: 128
+            }
+
+            {out, "image/jpeg", %{x: lw / ow, y: lh / oh}, dims}
           else
-            {path, "image/png", %{x: 1.0, y: 1.0}}
+            fallback_png_dims(path)
           end
 
         _ ->
-          {path, "image/png", %{x: 1.0, y: 1.0}}
+          fallback_png_dims(path)
       end
     else
-      _ -> {path, "image/png", %{x: 1.0, y: 1.0}}
+      _ -> fallback_png_dims(path)
     end
   rescue
-    _ -> {path, "image/png", %{x: 1.0, y: 1.0}}
+    _ -> fallback_png_dims(path)
   end
+
+  defp fallback_png_dims(path) do
+    {iw, ih} =
+      case png_dimensions(path) do
+        {:ok, w, h} -> {w, h}
+        _ -> {0, 0}
+      end
+
+    dims = %{
+      image_width: iw,
+      image_height: ih,
+      logical_x: 0,
+      logical_y: 0,
+      logical_width: iw,
+      logical_height: ih,
+      scale: 1.0,
+      stamp: nil,
+      tone: nil,
+      tone_width: 128,
+      tone_height: 128
+    }
+
+    {path, "image/png", %{x: 1.0, y: 1.0}, dims}
+  end
+
+  defp region_origin(%{"region" => %{"x" => x}}, :x) when is_number(x), do: x
+  defp region_origin(%{"region" => %{"y" => y}}, :y) when is_number(y), do: y
+  defp region_origin(_params, _key), do: 0
 
   defp logical_dims(%{"region" => %{"width" => w, "height" => h}}, _lw, _lh)
        when is_integer(w) and is_integer(h) and w > 0 and h > 0,

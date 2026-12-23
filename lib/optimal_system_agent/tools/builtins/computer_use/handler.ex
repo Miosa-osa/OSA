@@ -85,7 +85,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Handler do
   # effect: the first call may still be running inside the adapter.
   @read_only_actions ~w(screenshot get_tree snapshot list_apps list_windows
                         list_surfaces list_tabs cursor cursor_position
-                        clipboard_get wait wait_for settle find)
+                        clipboard_get wait wait_for settle find zoom)
 
   defp call_server(session_id, action, params, retries) do
     server = ensure_server(session_id)
@@ -170,6 +170,21 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Handler do
   defp validate_action_params("hold_key", params), do: validate_hold_key(params)
   defp validate_action_params("left_click_drag", params), do: validate_required_coords(params)
   defp validate_action_params("cursor_position", _params), do: :ok
+
+  defp validate_action_params("zoom", params) do
+    case params["region"] do
+      %{"x" => x, "y" => y, "width" => w, "height" => h}
+      when is_integer(x) and is_integer(y) and is_integer(w) and is_integer(h) and w > 0 and
+             h > 0 ->
+        :ok
+
+      nil ->
+        {:error, "zoom requires region {x, y, width, height} in logical coordinates"}
+
+      _ ->
+        {:error, "zoom region must have integer x/y and positive width/height"}
+    end
+  end
 
   defp validate_action_params("find", params) do
     cond do
