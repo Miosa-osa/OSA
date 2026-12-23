@@ -60,22 +60,23 @@ defmodule OptimalSystemAgent.Providers.OpenAICompatProvider do
     # looked healthy — but its model card says "Serverless: Not supported", so
     # it is on-demand-dedicated-GPU only and every serverless call against it
     # fails. A resolving-but-unservable id is the worst kind of dead default.
-    # `kimi-k2p7-code` is Fireworks' own named best serverless coding model
-    # (262,144 ctx, $0.95/$4.00); `gpt-oss-120b` is the cheap portable tier.
+    # `auto` is Fireworks' Nexus Auto router: one model id that routes each turn
+    # across Fireworks' own open models AND the closed models behind it, picking
+    # per turn. It is the default because it is the one id guaranteed to exist
+    # for every key and to resolve to something servable — a pinned default
+    # breaks for any account not entitled to that exact model. The response
+    # `model` field names what actually served the turn, so `auto` never masks
+    # which model answered.
     #
-    # Source: https://fireworks.ai/models?infrastructure=serverless and
-    # https://docs.fireworks.ai/serverless/pricing (checked 2026-08-01).
+    # The model list is resolved live rather than frozen here. Fireworks serves a
+    # large moving catalog (routers plus base models), and the hand-written list
+    # this replaced still named `kimi-k2p7-code`, which the serverless catalog no
+    # longer carries. `FireworksModels.available_models/0` answers from a cache
+    # and never dials out, so the model gate stays cheap.
     fireworks: %{
       default_url: "https://api.fireworks.ai/inference/v1",
-      default_model: "accounts/fireworks/models/kimi-k2p7-code",
-      available_models: [
-        "accounts/fireworks/models/kimi-k2p7-code",
-        "accounts/fireworks/models/deepseek-v4-pro",
-        "accounts/fireworks/models/deepseek-v4-flash",
-        "accounts/fireworks/models/glm-5p2",
-        "accounts/fireworks/models/gpt-oss-120b",
-        "accounts/fireworks/models/gpt-oss-20b"
-      ]
+      default_model: "auto",
+      available_models: {OptimalSystemAgent.Providers.FireworksModels, :available_models}
     },
     perplexity: %{
       default_url: "https://api.perplexity.ai",
@@ -396,6 +397,7 @@ defmodule OptimalSystemAgent.Providers.OpenAICompatProvider do
         # that knows the answer, so it says it.
         |> Keyword.put(:provider, provider)
         |> maybe_add_headers(config)
+        |> maybe_add_provider_keys(provider)
         |> maybe_add_auth_style(config)
         |> maybe_extend_timeout(model)
 
@@ -442,6 +444,7 @@ defmodule OptimalSystemAgent.Providers.OpenAICompatProvider do
         # that knows the answer, so it says it.
         |> Keyword.put(:provider, provider)
         |> maybe_add_headers(config)
+        |> maybe_add_provider_keys(provider)
         |> maybe_add_auth_style(config)
         |> maybe_extend_timeout(model)
 
@@ -641,6 +644,34 @@ defmodule OptimalSystemAgent.Providers.OpenAICompatProvider do
     do: Keyword.put(opts, :extra_headers, headers)
 
   defp maybe_add_headers(opts, _config), do: opts
+
+  # Fireworks' Nexus Auto router (`auto`) decides per turn whether an open or a
+  # closed model answers, and it only sees a provider credential that arrives on
+  # THIS request — an account-level Provider Key is the other route. Passing them
+  # through lets one Fireworks key reach Anthropic and OpenAI models too. Each
+  # header is optional: with neither set, `auto` stays on Fireworks' own models.
+  @provider_key_headers [
+    {"x-anthropic-api-key", "ANTHROPIC_API_KEY"},
+    {"x-openai-api-key", "OPENAI_API_KEY"}
+  ]
+
+  defp maybe_add_provider_keys(opts, :fireworks) do
+    case provider_key_headers() do
+      [] -> opts
+      headers -> Keyword.update(opts, :extra_headers, headers, &(headers ++ &1))
+    end
+  end
+
+  defp maybe_add_provider_keys(opts, _provider), do: opts
+
+  defp provider_key_headers do
+    Enum.flat_map(@provider_key_headers, fn {header, env_var} ->
+      case OptimalSystemAgent.Onboarding.live_env(env_var) do
+        value when is_binary(value) and value != "" -> [{header, value}]
+        _ -> []
+      end
+    end)
+  end
 
   # Providers that authenticate with something other than a Bearer token say so
   # in their config; everything else keeps the OpenAI default in OpenAICompat.
