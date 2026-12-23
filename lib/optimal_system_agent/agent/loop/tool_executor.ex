@@ -1958,10 +1958,7 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
   @doc false
   @spec tool_output_cap() :: pos_integer()
   def tool_output_cap do
-    case Application.get_env(:optimal_system_agent, :max_tool_output_bytes) do
-      n when is_integer(n) and n > 0 -> n
-      _ -> @default_tool_output_cap
-    end
+    OptimalSystemAgent.Agent.Loop.ToolOutputPolicy.byte_cap()
   end
 
   defp count_lines(""), do: 0

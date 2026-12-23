@@ -1055,6 +1055,19 @@ if v = System.get_env("OSA_TOOL_OUTPUT_MAX_CHARS") do
   end
 end
 
+# Tool-output cap profile (SP-10): :compact (16 KB default), :balanced (24 KB),
+# :generous (32 KB). Only takes effect when explicitly set; an explicit
+# OSA_TOOL_OUTPUT_MAX_CHARS still wins when no profile is set.
+if v = System.get_env("OSA_TOOL_OUTPUT_PROFILE") do
+  case v |> String.trim() |> String.downcase() do
+    p when p in ~w(compact balanced generous) ->
+      config :optimal_system_agent, tool_output_profile: String.to_atom(p)
+
+    _ ->
+      :ok
+  end
+end
+
 # Formerly-hardcoded output caps, now env-overridable (gap #1). Defaults live in
 # config.exs (values unchanged); these only override when set.
 for {var, key} <- [
