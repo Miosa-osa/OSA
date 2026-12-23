@@ -321,7 +321,7 @@ defmodule OptimalSystemAgent.Harness.WorktreeManager do
       active.(path) ->
         {:error, :active}
 
-      (not force and record) && record["pinned"] == true ->
+      not force and record && record["pinned"] == true ->
         {:error, :pinned}
 
       not force and st.blockers != [] ->

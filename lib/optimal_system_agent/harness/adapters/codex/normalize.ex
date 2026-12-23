@@ -440,7 +440,7 @@ defmodule OptimalSystemAgent.Harness.Adapters.Codex.Normalize do
         reported = Map.get(states, worker)
 
         if (not spawned and is_nil(reported)) or
-             ((prior && prior["status"] == "done") and item["tool"] == "closeAgent") do
+             (prior && prior["status"] == "done" and item["tool"] == "closeAgent") do
           {events, st}
         else
           raw_status =
