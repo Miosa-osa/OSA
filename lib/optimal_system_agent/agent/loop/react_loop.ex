@@ -327,7 +327,66 @@ defmodule OptimalSystemAgent.Agent.Loop.ReactLoop do
   Returns `{response_string, updated_state}`.
   """
   @spec run(map()) :: {String.t(), map()}
-  def run(%{iteration: iter, session_id: sid} = state) do
+  def run(%{iteration: 0} = state) do
+    case take_halt(state) do
+      {kind, payload} ->
+        {halt_response(kind, payload), state}
+
+      nil ->
+        case OptimalSystemAgent.Agent.ReflexFastPath.intercept(state) do
+          {:handled, decision} -> handle_reflex(decision, state)
+          :passthrough -> run_loop(state)
+        end
+    end
+  end
+
+  def run(%{iteration: _} = state) do
+    case take_halt(state) do
+      {kind, payload} -> {halt_response(kind, payload), state}
+      nil -> run_loop(state)
+    end
+  end
+
+  # Tier-0 reflex handled the utterance without the LLM. Execute the mapped
+  # computer_use call (or cancel the session for "stop"); when there is no
+  # executable mapping, fall through to the normal loop so nothing is claimed
+  # as done without being done.
+  defp handle_reflex(%{action: "stop"}, state) do
+    sid = Map.get(state, :session_id)
+    if is_binary(sid), do: OptimalSystemAgent.Agent.Loop.cancel(sid)
+    {"Stopped.", state}
+  end
+
+  defp handle_reflex(decision, state) do
+    sid = Map.get(state, :session_id)
+
+    with true <- Application.get_env(:optimal_system_agent, :computer_use_enabled) === true,
+         %{} = call <- OptimalSystemAgent.Agent.ReflexFastPath.to_computer_use_call(decision),
+         args = Map.put(call, "__session_id__", sid),
+         {:ok, _} <- OptimalSystemAgent.Tools.Registry.execute("computer_use", args) do
+      {OptimalSystemAgent.Agent.ReflexFastPath.fast_response(decision), state}
+    else
+      _ -> run_loop(state)
+    end
+  end
+
+  # A tool (e.g. computer.finished) declared the task complete. The signal may
+  # sit in this process's dictionary or in the cross-process ETS table when the
+  # tool ran inside a ToolOrchestrator task.
+  defp take_halt(state) do
+    case Process.delete(:osa_halt) do
+      {kind, payload} ->
+        {kind, payload}
+
+      _ ->
+        OptimalSystemAgent.Agent.HaltSignal.take(Map.get(state, :session_id))
+    end
+  end
+
+  defp halt_response(:finished, %{summary: summary}) when is_binary(summary), do: summary
+  defp halt_response(kind, payload), do: "[#{kind}] #{inspect(payload, limit: 20)}"
+
+  defp run_loop(%{iteration: iter, session_id: sid} = state) do
     # `truncations` is a PER-TURN count — `Observability.turn_end/2` reports it
     # beside `effort` and `reasoning`, which are per-turn conditions. The loop
     # state lives in the `Loop` GenServer across turns, so without this the
@@ -786,8 +845,8 @@ defmodule OptimalSystemAgent.Agent.Loop.ReactLoop do
     # model actually ran this step. `restore_route` puts the user's chosen
     # provider/model back on `state` right before this function returns —
     # every OTHER field this call mutated (messages, tokens, ledger) survives.
-    routing = StepRouter.decide(state)
-    {state, restore_route} = StepRouter.apply(state, routing)
+    routing = OptimalSystemAgent.Providers.ComputerUseRouter.decide(state)
+    {state, restore_route} = OptimalSystemAgent.Providers.ComputerUseRouter.apply(state, routing)
 
     if routing.route == :fast do
       Logger.info(

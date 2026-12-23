@@ -190,6 +190,9 @@ defmodule OptimalSystemAgent.Application do
     # public + set so Loop.cancel/1 and run_loop can read/write concurrently.
     :ets.new(:osa_cancel_flags, [:named_table, :public, :set])
 
+    # Cross-process task-completion halt signals (computer.finished sets one).
+    OptimalSystemAgent.Agent.HaltSignal.init_table()
+
     # Live turn snapshots (Agent.Loop `@live_table`). Owned here for exactly the
     # reason the cancel table is: a Loop runs its whole turn inside `handle_call`
     # and serves no messages while it does, so "what is this session doing" has
@@ -483,6 +486,10 @@ defmodule OptimalSystemAgent.Application do
         # orphaned by a previous daemon that died before its retirement timers
         # fired. Age-gated so a second OSA instance's live files are untouched.
         OptimalSystemAgent.Shell.TaskOutput.sweep_orphans()
+
+        # Prewarm the login-shell snapshot so exec_command / background tasks do
+        # not pay a shell startup cost on their first call.
+        OptimalSystemAgent.Agent.ShellSnapshot.prewarm_async()
 
         # Load agent definitions (needs Tools.Registry running)
         OptimalSystemAgent.Agents.Registry.load()

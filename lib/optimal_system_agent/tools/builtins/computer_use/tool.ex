@@ -35,10 +35,13 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Tool do
 
   @impl true
   def description do
-    "Control the desktop with semantic accessibility refs and grounded labels first; use " <>
-      "screenshots and coordinates only when the UI has no usable accessibility tree. Batch " <>
-      "several steps in one `act` call, wait for UI changes with `wait_for`/`settle` instead of " <>
-      "sleeping, and use `zoom` to inspect small regions."
+    base =
+      "Control the desktop with semantic accessibility refs and grounded labels first; use " <>
+        "screenshots and coordinates only when the UI has no usable accessibility tree. Batch " <>
+        "several steps in one `act` call, wait for UI changes with `wait_for`/`settle` instead of " <>
+        "sleeping, and use `zoom` to inspect small regions."
+
+    base <> " " <> OptimalSystemAgent.Tools.Builtins.ComputerUse.Capabilities.description()
   end
 
   @impl true

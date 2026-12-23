@@ -36,7 +36,7 @@
     "total_screenshot_bytes": 136
   },
   "guards": {
-    "prefix_tokens_max": 4000,
+    "prefix_tokens_max": 3200,
     "action_latency_p95_ms_max": 150.0,
     "action_latency_max_ms_max": 250.0
   }

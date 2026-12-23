@@ -418,6 +418,11 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
     # a waived breaker match is NOT an automatic allow.
     breaker_decision = enforce_circuit_breaker(circuit_breaker, mode, tool_call, state)
 
+    # Opt-in separate-model reviewer (Guardian). Default off; when enabled it
+    # reviews risky calls (mutating computer_use/browser actions, shell, writes)
+    # and can block or ask even in overdrive.
+    guardian = guardian_reviewer(tool_call, state)
+
     cond do
       match?({:blocked, _}, breaker_decision) ->
         breaker_decision
@@ -436,6 +441,12 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
       # reason: overdrive must not "allow" a write that then fails at execute.
       match?({:blocked, _}, hard_deny) ->
         hard_deny
+
+      match?({:blocked, _}, guardian) ->
+        guardian
+
+      match?({:ask, _, _}, guardian) ->
+        guardian
 
       # Step 1c′ — a recursive/forced delete whose target the breaker cannot
       # statically resolve (`rm -rf "$(pwd)"`, backticks, `${VAR}`, a glob
@@ -726,6 +737,25 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
   #     interactive prompts are disabled (headless channels) FAIL CLOSED —
   #     the explicit `:non_interactive_permission_bypass` config restores the
   #     old auto-allow (config/test.exs and deliberate unattended runs).
+  # Opt-in Guardian reviewer (config :optimal_system_agent, :guardian_reviewer,
+  # enabled: true). Returns :ok (proceed), {:blocked, msg}, or an ask tuple.
+  defp guardian_reviewer(tool_call, state) do
+    cfg = Application.get_env(:optimal_system_agent, :guardian_reviewer, [])
+
+    if Keyword.get(cfg, :enabled, false) and
+         OptimalSystemAgent.Agent.Safety.Guardian.review_worthy?(tool_call) do
+      case OptimalSystemAgent.Agent.Safety.Guardian.review_with_model(tool_call, state, []) do
+        :allow -> :ok
+        {:deny, reason} -> {:blocked, "Blocked: " <> to_string(reason)}
+        {:ask, reason} -> {:ask, PermissionBroker.new_request_id(), to_string(reason)}
+      end
+    else
+      :ok
+    end
+  rescue
+    _ -> :ok
+  end
+
   # Is this call read-only? The name list covers tools whose read-only-ness is
   # a property of the tool itself. Structured tools whose answer depends on the
   # call's input (computer_use screenshot vs click, claims_board list, ...)
@@ -2219,6 +2249,14 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
     end
   end
 
+  defp halt_result_text(:finished, %{summary: summary}) when is_binary(summary) do
+    "[TASK COMPLETE] " <> summary
+  end
+
+  defp halt_result_text(kind, payload) do
+    "[#{kind}] " <> inspect(payload, limit: 20)
+  end
+
   defp handle_execute_result(result, tool_name, enriched_args) do
     case result do
       # FATAL class — a tool (or the dispatch layer) declaring that the turn
@@ -2228,6 +2266,14 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
 
       {:error, {:fatal, reason}} ->
         ToolError.fatal!(to_text(reason))
+
+      # Task-completion halt contract (computer.finished / call_user variants):
+      # keep the signal for the loop process and hand the model a clean summary.
+      {:halt, kind, payload} when is_atom(kind) ->
+        session_id = Map.get(enriched_args, "__session_id__")
+        OptimalSystemAgent.Agent.HaltSignal.signal(session_id, kind, payload)
+        Process.put(:osa_halt, {kind, payload})
+        halt_result_text(kind, payload)
 
       {:ok, {:image, %{media_type: mt, data: b64, path: p} = meta}} ->
         {:image, mt, b64, p, Map.get(meta, :caption)}

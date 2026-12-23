@@ -98,6 +98,8 @@ defmodule OptimalSystemAgent.Tools.Builtins.Computer.Finished do
     )
 
     Process.put(:osa_halt, {:finished, payload})
+    # Tools run in short-lived tasks; carry the halt to the loop process too.
+    OptimalSystemAgent.Agent.HaltSignal.signal(session_id, :finished, payload)
     merge_tool_metadata(%{halt_kind: :finished})
     emit_finished(session_id, payload)
 

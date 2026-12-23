@@ -121,7 +121,9 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
 
           case policy_gate(action, params, state) do
             :ok ->
+              t0 = System.monotonic_time(:millisecond)
               {result, state} = dispatch(action, params, state)
+              trace_action(action, System.monotonic_time(:millisecond) - t0, result)
               {result, state} = verify_and_self_heal(action, params, result, os_before, state)
               {result, state} = post_action_guards(action, params, result, state)
               {:reply, result, state}
@@ -1594,6 +1596,21 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
   end
 
   # ── Guard rails ─────────────────────────────────────────────────────
+
+  defp trace_action(action, ms, result) do
+    ok = not match?({:error, _}, result)
+
+    OptimalSystemAgent.Telemetry.ComputerUseTrace.log("computer_use", "action", %{
+      action: action,
+      duration_ms: ms,
+      ok: ok
+    })
+
+    OptimalSystemAgent.Telemetry.ComputerUseTrace.record_latency(:action, ms, %{action: action})
+    :ok
+  rescue
+    _ -> :ok
+  end
 
   defp mutating?(action), do: action not in @read_only_actions
 
