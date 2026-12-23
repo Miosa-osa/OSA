@@ -1129,6 +1129,11 @@ defmodule OptimalSystemAgent.Tools.Registry do
       "pty_read" => OptimalSystemAgent.Tools.Builtins.Pty.PtyRead,
       "pty_wait" => OptimalSystemAgent.Tools.Builtins.Pty.PtyWait,
       "pty_stop" => OptimalSystemAgent.Tools.Builtins.Pty.PtyStop,
+
+      # ── Phase 3 speed: persistent command sessions + script mode + freeform patch ─
+      "exec_command" => OptimalSystemAgent.Tools.Builtins.ExecCommand.Tool,
+      "script" => OptimalSystemAgent.Tools.Builtins.Script.Tool,
+      "apply_patch" => OptimalSystemAgent.Tools.Builtins.ApplyPatch,
       "task_write" => OptimalSystemAgent.Tools.Builtins.TaskWrite.Tool,
       "memory_save" => OptimalSystemAgent.Tools.Builtins.MemorySave.Tool,
       "memory_recall" => OptimalSystemAgent.Tools.Builtins.MemoryRecall.Tool,
