@@ -101,4 +101,35 @@ defmodule OptimalSystemAgent.Providers.FireworksModelsTest do
     # what it routes to. Treating that as 0 would silently disable compaction.
     assert FireworksModels.published() |> hd() == "auto"
   end
+
+  describe "onboarding uses discovery, not a hardcoded list" do
+    test "an unreachable account still yields a usable picker from the fallback" do
+      # The user-facing path: onboarding must not hand an empty picker to someone
+      # whose Fireworks account cannot be read. Point the provider at a port
+      # nothing listens on so the read fails, and assert the fallback arrives.
+      prev = Application.fetch_env(:optimal_system_agent, :fireworks_url)
+
+      on_exit(fn ->
+        case prev do
+          {:ok, v} -> Application.put_env(:optimal_system_agent, :fireworks_url, v)
+          :error -> Application.delete_env(:optimal_system_agent, :fireworks_url)
+        end
+      end)
+
+      Application.put_env(
+        :optimal_system_agent,
+        :fireworks_url,
+        "http://127.0.0.1:1/v1"
+      )
+
+      assert {:ok, models} =
+               OptimalSystemAgent.Onboarding.model_list("fireworks", api_key: "fw_unreachable")
+
+      ids = Enum.map(models, & &1.id)
+
+      assert "auto" in ids
+      assert length(ids) == length(FireworksModels.published())
+      assert Enum.all?(models, &Map.has_key?(&1, :ctx))
+    end
+  end
 end
