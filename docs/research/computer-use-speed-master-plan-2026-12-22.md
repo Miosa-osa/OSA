@@ -170,3 +170,18 @@ Tests: 323+ targeted tests green (computer_use, policy, permissions, image budge
 - Sky: `miosa-desktop` `docs/sky/ARCHITECTURE.md`, `docs/sky/LIVE_ARCHITECTURE.md`, `apps/desktop/src/sky/axTextGrounding.ts`, `axSemanticGrounding.ts`, `skyReflexRouter.ts`, `sky/visit/batchExecutor.ts`, `sky/visitObserve.ts`, `sky/policy/review.ts`, `packages/runner/src/session/skyRollingContext.ts`, `packages/runner/src/adapters/skyDirectMotor.ts`
 - Optimal CUA: `lib/optimal/tools/builtins/computer/*.ex`, `computer_use/handler.ex`, `lib/optimal/agent/loop/machine_work.ex`
 - Miosa Desktop runner: `packages/runner/src/session/manager.ts`, `packages/runner/src/adapters/{claude,codex,opencode}/`, `packages/runner/src/journal/journal.ts`, `packages/protocol/src/protocol.ts`
+
+---
+
+## Status (2026-12-23): all phases implemented on `feat/computer-use-speed`
+
+- **Phase 0** — done (see above).
+- **Phase 1** — done: batched Swift AX scan (60 ms budget, 200 nodes, privacy-safe), Vision OCR, native `screen`/`state`/`crop`, CGEvent input upgrades (Unicode typing, AXPress, paired click, hands-busy), ScreenCaptureKit one-shot JPEG + tone + sha256, Sky grounding (text/semantic/leaf pruning/30 concept groups), frame leases + untrusted wrapping, click-miss self-heal, OS-state verification + tone drift + digest cache, `zoom`, policy extensions (checkout page, OS permission dialogs, lock screen, 30 s confirm).
+- **Phase 2** — done: browser snapshot + refs + find, `computer.*` tools (plan_actions, finished halt, call_user, open_url, get_url, execute_javascript, read_text, wait_for_text), Windows UIA + Wayland AT-SPI2, capability-aware description, Guardian reviewer (opt-in), FinishGate, guard rails (doom loop reflect/halt, uncertain-action observe), machine-work checklist prompt.
+- **Phase 3** — done: script mode (Node-sandboxed programmatic tool calling), tier-0 reflex router (47/47 + 10 safety traps) wired as a pre-LLM fast path, zero-thinking fast motor + reasoning policy, CU router + slim 6-tool profile, rolling context module, shell snapshot prewarm + `exec_command` persistent sessions, freeform `apply_patch` with fuzzy matching + streaming preview, background precomputed compaction + shrink ladder + reload manifest, tool-output profiles + paging, file-read dedup, prompt-cache key + history breakpoint + cache metrics + prefix budget guard, iodata streaming + coalesced deltas, interactive timeouts, token estimate cache, prompt catalog with ETag, WebSocket transport scaffolding.
+- **Phase 4** — done: SkyBench port (47/47 speech + traps, 30/30 grounding, 26/26 policy/motor, 7/7 live macOS), `scripts/osa-cu-bench` with baselines and guards (prefix 2669 tokens <= 3200; action p95 ~52 ms <= 150 ms), `mix osa.bench --cu` (6/6 tasks), `computer-use-trace.jsonl` telemetry wired into the computer_use server, and the Miosa Desktop runner track (Claude Code / Codex / OpenCode adapters, journal, approvals, resume, worktrees, tmux, `harness_delegate`).
+
+Remaining optional hooks (modules and tests exist; integration points documented in each module):
+- `SkyRollingContext` rotation call in the session turn builder (pure API + tests ready).
+- `FinishGate.verify/2` call before accepting a completion claim (module + tests ready).
+- `FastMotor.no_reply?/1` suppression and zero-thinking params overlay on quick turns.
