@@ -528,11 +528,13 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUseTest do
         end
 
       case result do
-        {:ok, {:image, %{media_type: "image/png", data: b64, path: path}}} ->
+        {:ok, {:image, %{media_type: media_type, data: b64, path: path}}}
+        when media_type in ["image/png", "image/jpeg"] ->
           assert is_binary(b64)
           assert byte_size(b64) > 0
           assert path =~ "screenshot_"
-          assert path =~ ".png"
+          # Normalized captures are resized and JPEG-encoded; raw fallbacks stay PNG.
+          assert path =~ ~r/\.(png|jpg)$/
           assert File.exists?(path)
           # Clean up
           File.rm(path)

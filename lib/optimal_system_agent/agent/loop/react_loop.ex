@@ -715,15 +715,20 @@ defmodule OptimalSystemAgent.Agent.Loop.ReactLoop do
     Logger.debug("[loop] context built, #{length(context.messages)} messages")
     context = FastPath.inject_context(context, FastPath.await_prefetch(fast_prefetch_task))
 
-    # Consume prefetched memory (waits max 2s, falls back to sync if timeout)
+    # Consume prefetched memory. The prefetch starts before context build, so a
+    # fast memory search is already done by the time we get here; waiting the
+    # old 2 s for a slow one delayed first token on every turn. Wait 250 ms,
+    # then move on without memory rather than running a second synchronous
+    # search on the critical path.
     context =
       if memory_task do
-        case Task.yield(memory_task, 2_000) || Task.shutdown(memory_task, :brutal_kill) do
+        case Task.yield(memory_task, 250) || Task.shutdown(memory_task, :brutal_kill) do
           {:ok, memories} when is_list(memories) and memories != [] ->
             inject_prefetched_memory(context, memories)
 
           _ ->
-            maybe_inject_memory(context, state)
+            Logger.debug("[loop] memory prefetch missed the 250ms budget; continuing without it")
+            context
         end
       else
         maybe_inject_memory(context, state)

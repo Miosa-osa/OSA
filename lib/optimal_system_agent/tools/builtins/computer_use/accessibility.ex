@@ -49,28 +49,152 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Accessibility do
   @doc """
   Assign sequential refs (e0, e1, ...) to interactive elements.
   Returns {formatted_text, ref_map} where ref_map is %{"e0" => %{x, y, width, height, role, name}, ...}.
+
+  Options:
+    * `:interactive_only` — omit non-interactive elements from the text
+      (refs are still assigned to every interactive element)
+    * `:max_chars` — cap the rendered text at roughly this many characters,
+      keeping whole lines and reporting how many were dropped
   """
-  def assign_refs(parsed_elements) do
+  def assign_refs(parsed_elements, opts \\ []) do
+    interactive_only = Keyword.get(opts, :interactive_only, false)
+    max_chars = Keyword.get(opts, :max_chars)
+
     {lines, refs, _counter} =
       Enum.reduce(parsed_elements, {[], %{}, 0}, fn elem, {lines, refs, counter} ->
-        if interactive?(elem) do
-          ref = "e#{counter}"
-          line = format_element(ref, elem)
+        cond do
+          interactive?(elem) ->
+            ref = "e#{counter}"
+            line = format_element(ref, elem)
 
-          # Keep the native locator metadata behind the short ref.  Models see
-          # `e12`; adapters receive enough identity to re-resolve the element
-          # and reject a stale path instead of clicking whatever moved there.
-          ref_data = elem
+            # Keep the native locator metadata behind the short ref.  Models see
+            # `e12`; adapters receive enough identity to re-resolve the element
+            # and reject a stale path instead of clicking whatever moved there.
+            ref_data = elem
 
-          {[line | lines], Map.put(refs, ref, ref_data), counter + 1}
-        else
-          line = format_element(nil, elem)
-          {[line | lines], refs, counter}
+            {[line | lines], Map.put(refs, ref, ref_data), counter + 1}
+
+          interactive_only ->
+            {lines, refs, counter}
+
+          true ->
+            line = format_element(nil, elem)
+            {[line | lines], refs, counter}
         end
       end)
 
-    text = lines |> Enum.reverse() |> Enum.join("\n")
+    text =
+      lines
+      |> Enum.reverse()
+      |> Enum.join("\n")
+      |> truncate_lines(max_chars)
+
     {text, refs}
+  end
+
+  defp truncate_lines(text, nil), do: text
+
+  defp truncate_lines(text, max_chars) when is_integer(max_chars) and max_chars > 0 do
+    if byte_size(text) <= max_chars do
+      text
+    else
+      kept =
+        text
+        |> String.split("\n")
+        |> Enum.reduce_while({[], 0}, fn line, {acc, size} ->
+          next = size + byte_size(line) + 1
+
+          if next > max_chars do
+            {:halt, {acc, size}}
+          else
+            {:cont, {[line | acc], next}}
+          end
+        end)
+        |> elem(0)
+        |> Enum.reverse()
+
+      dropped = length(String.split(text, "\n")) - length(kept)
+      Enum.join(kept, "\n") <> "\n... (#{dropped} more lines truncated)"
+    end
+  end
+
+  @doc "Short stable hash of a formatted tree, for change detection."
+  def tree_hash(text) when is_binary(text) do
+    :crypto.hash(:sha256, text) |> Base.encode16(case: :lower) |> binary_part(0, 12)
+  end
+
+  @doc """
+  Find elements whose name/value matches `query` (case-insensitive).
+  Returns up to `limit` elements as `[{score, element}]`, best first.
+
+  Scoring: exact name (1.0) > exact value (0.98) > name prefix (0.88..0.96)
+  > name contains (0.76..0.84) > value contains (0.70) > token overlap.
+  Ties prefer interactive elements, then smaller area, then top-left.
+  """
+  def find_elements(parsed_elements, query, opts \\ []) do
+    role_filter = Keyword.get(opts, :role)
+    limit = Keyword.get(opts, :limit, 5)
+    q = String.downcase(String.trim(to_string(query || "")))
+
+    if q == "" do
+      []
+    else
+      parsed_elements
+      |> Enum.filter(fn elem ->
+        is_nil(role_filter) or role_filter == "" or
+          String.downcase(to_string(elem.role)) == String.downcase(to_string(role_filter))
+      end)
+      |> Enum.map(fn elem -> {score_element(elem, q), elem} end)
+      |> Enum.filter(fn {score, _} -> score > 0.0 end)
+      |> Enum.sort_by(fn {score, elem} ->
+        {-score, if(interactive?(elem), do: 0, else: 1), elem_area(elem), elem.y, elem.x}
+      end)
+      |> Enum.take(limit)
+    end
+  end
+
+  defp score_element(elem, q) do
+    name = String.downcase(to_string(elem.name || ""))
+    value = String.downcase(to_string(elem.value || ""))
+    qlen = max(String.length(q), 1)
+
+    cond do
+      name == q ->
+        1.0
+
+      value == q ->
+        0.98
+
+      String.starts_with?(name, q) ->
+        0.88 + 0.08 * (String.length(q) / max(String.length(name), 1))
+
+      String.contains?(name, q) ->
+        0.76 + 0.08 * (qlen / max(String.length(name), 1))
+
+      String.contains?(value, q) ->
+        0.70
+
+      true ->
+        token_overlap(name, q)
+    end
+  end
+
+  defp token_overlap(name, q) do
+    name_tokens = MapSet.new(String.split(name, ~r/[^a-z0-9]+/u, trim: true))
+    query_tokens = MapSet.new(String.split(q, ~r/[^a-z0-9]+/u, trim: true))
+    qsize = MapSet.size(query_tokens)
+
+    if qsize == 0 do
+      0.0
+    else
+      0.8 * MapSet.size(MapSet.intersection(name_tokens, query_tokens)) / qsize
+    end
+  end
+
+  defp elem_area(elem) do
+    w = if is_number(elem.width), do: elem.width, else: 0
+    h = if is_number(elem.height), do: elem.height, else: 0
+    w * h
   end
 
   defp interactive?(elem) do

@@ -24,7 +24,9 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
   alias OptimalSystemAgent.Permissions
   alias OptimalSystemAgent.Permissions.AskFlow
   alias OptimalSystemAgent.Permissions.AutoClassifier
+  alias OptimalSystemAgent.Tools.LegacyAdapter
   alias OptimalSystemAgent.Tools.Registry, as: Tools
+  alias OptimalSystemAgent.Tools.UseContext
   alias OptimalSystemAgent.Events.Bus
   alias OptimalSystemAgent.Observability
   alias OptimalSystemAgent.Utils.Text
@@ -724,8 +726,38 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
   #     interactive prompts are disabled (headless channels) FAIL CLOSED —
   #     the explicit `:non_interactive_permission_bypass` config restores the
   #     old auto-allow (config/test.exs and deliberate unattended runs).
+  # Is this call read-only? The name list covers tools whose read-only-ness is
+  # a property of the tool itself. Structured tools whose answer depends on the
+  # call's input (computer_use screenshot vs click, claims_board list, ...)
+  # declare it on their `read_only?/2` callback; consulting it here keeps
+  # perception calls (a screenshot, an AX tree read) from parking on an
+  # approval prompt while every mutating action still reaches the gate.
+  defp read_only_call?(tool_call, state) do
+    permission_tier_allows?(:read_only, tool_call.name) or
+      structured_read_only?(tool_call, state)
+  end
+
+  defp structured_read_only?(tool_call, state) do
+    args = Map.get(tool_call, :arguments) || %{}
+
+    ctx = %UseContext{
+      session_id: Map.get(state, :session_id),
+      tool_use_id: Map.get(tool_call, :id),
+      permission_mode: Map.get(state, :permission_mode)
+    }
+
+    with mod when is_atom(mod) and not is_nil(mod) <- Tools.module_for(tool_call.name),
+         true <- Code.ensure_loaded?(mod) do
+      LegacyAdapter.read_only?(mod, args, ctx)
+    else
+      _ -> false
+    end
+  rescue
+    _ -> false
+  end
+
   defp maybe_ask(tool_call, state) do
-    if permission_tier_allows?(:read_only, tool_call.name) do
+    if read_only_call?(tool_call, state) do
       :allow
     else
       args = Map.get(tool_call, :arguments) || %{}

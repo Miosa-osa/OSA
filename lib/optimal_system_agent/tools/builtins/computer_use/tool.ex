@@ -36,7 +36,8 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Tool do
   @impl true
   def description do
     "Control the desktop with semantic accessibility refs first; use screenshots and " <>
-      "coordinates only when the UI has no usable accessibility tree."
+      "coordinates only when the UI has no usable accessibility tree. Batch several steps " <>
+      "in one `act` call and wait for UI changes with `wait_for`/`settle` instead of sleeping."
   end
 
   @impl true
@@ -142,6 +143,58 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Tool do
         "compact" => %{
           "type" => "boolean",
           "description" => "Return compact snapshot output"
+        },
+        "force_refresh" => %{
+          "type" => "boolean",
+          "description" => "Bypass the tree cache and the diff (get_tree)"
+        },
+        "full" => %{
+          "type" => "boolean",
+          "description" => "Return the full tree instead of a diff (get_tree)"
+        },
+        "diff" => %{
+          "type" => "boolean",
+          "description" =>
+            "Return a diff against the previous snapshot (default true when one exists)"
+        },
+        "steps" => %{
+          "type" => "array",
+          "description" =>
+            "For act: ordered list of action objects, e.g. [{\"action\":\"click\",\"target\":\"e3\"},{\"action\":\"type\",\"text\":\"hi\"}]. Stops at the first error.",
+          "items" => %{"type" => "object"}
+        },
+        "stop_on_error" => %{
+          "type" => "boolean",
+          "description" => "For act: stop at the first failing step (default true)"
+        },
+        "timeout_ms" => %{
+          "type" => "integer",
+          "description" =>
+            "For wait_for/settle: maximum wait in milliseconds (default 5000/3000, max 30000)"
+        },
+        "poll_ms" => %{
+          "type" => "integer",
+          "description" => "For wait_for/settle: polling interval in milliseconds"
+        },
+        "quiet_ms" => %{
+          "type" => "integer",
+          "description" => "For settle: how long the tree must stay unchanged (default 250)"
+        },
+        "gone" => %{
+          "type" => "boolean",
+          "description" => "For wait_for: wait until the condition is no longer true"
+        },
+        "raw" => %{
+          "type" => "boolean",
+          "description" => "For screenshot: skip resizing/JPEG normalization"
+        },
+        "role" => %{
+          "type" => "string",
+          "description" => "For find: optional element role filter (e.g. button, textfield, link)"
+        },
+        "limit" => %{
+          "type" => "integer",
+          "description" => "For find: maximum number of matches (default 5, max 20)"
         }
       },
       "required" => ["action"]
@@ -186,7 +239,10 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Tool do
              "cursor",
              "cursor_position",
              "clipboard_get",
-             "wait"
+             "wait",
+             "wait_for",
+             "settle",
+             "find"
            ],
       do: true
 

@@ -69,7 +69,14 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Handler do
   # Fix (P1): the idle timer can stop the Server in the window between the
   # Process.alive?/1 check in ensure_server and the GenServer.call, producing an
   # :exit/:noproc crash of the whole tool call. Catch it, drop the stale ETS row,
-  # and retry once against a fresh server.
+  # and retry once against a fresh server — but ONLY when the call provably did
+  # not execute (noproc: the server was already gone) or the action is
+  # read-only. Retrying a click/type/drag after a timeout re-executes the side
+  # effect: the first call may still be running inside the adapter.
+  @read_only_actions ~w(screenshot get_tree snapshot list_apps list_windows
+                        list_surfaces list_tabs cursor cursor_position
+                        clipboard_get wait wait_for settle find)
+
   defp call_server(session_id, action, params, retries) do
     server = ensure_server(session_id)
 
@@ -77,7 +84,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Handler do
       Server.execute(server, action, params)
     catch
       :exit, reason ->
-        if retries > 0 do
+        if retries > 0 and retry_safe?(action, reason) do
           drop_stale_server(session_id)
           call_server(session_id, action, params, retries - 1)
         else
@@ -85,6 +92,14 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Handler do
         end
     end
   end
+
+  defp retry_safe?(action, reason) do
+    noproc_exit?(reason) or action in @read_only_actions
+  end
+
+  defp noproc_exit?({:noproc, _}), do: true
+  defp noproc_exit?({:noproc, _, _}), do: true
+  defp noproc_exit?(_), do: false
 
   defp drop_stale_server(session_id) do
     :ets.delete(Constants.server_table(), session_id)
@@ -145,6 +160,97 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Handler do
   defp validate_action_params("hold_key", params), do: validate_hold_key(params)
   defp validate_action_params("left_click_drag", params), do: validate_required_coords(params)
   defp validate_action_params("cursor_position", _params), do: :ok
+
+  defp validate_action_params("act", %{"steps" => steps}) when is_list(steps) and steps != [] do
+    valid = Constants.valid_actions() |> Enum.map(&to_string/1)
+
+    cond do
+      length(steps) > 40 ->
+        {:error, "act accepts at most 40 steps"}
+
+      true ->
+        steps
+        |> Enum.with_index(1)
+        |> Enum.find_value(:ok, fn {step, idx} ->
+          cond do
+            not is_map(step) ->
+              {:error, "act step #{idx} must be an object"}
+
+            not is_binary(step["action"]) or step["action"] == "" ->
+              {:error, "act step #{idx} is missing action"}
+
+            step["action"] == "act" ->
+              {:error, "act step #{idx} cannot be another act"}
+
+            step["action"] not in valid ->
+              {:error, "act step #{idx} has invalid action: #{step["action"]}"}
+
+            true ->
+              case validate_action_params(step["action"], Map.delete(step, "action")) do
+                :ok -> nil
+                {:error, msg} -> {:error, "act step #{idx}: #{msg}"}
+              end
+          end
+        end)
+    end
+  end
+
+  defp validate_action_params("act", _params),
+    do: {:error, "act requires a non-empty steps list"}
+
+  defp validate_action_params("wait_for", params) do
+    has_condition =
+      Enum.any?(["text", "window_title", "target"], fn k ->
+        is_binary(params[k]) and params[k] != ""
+      end)
+
+    cond do
+      not has_condition ->
+        {:error, "wait_for requires text, window_title, or target"}
+
+      not valid_timeout?(params["timeout_ms"], 100, 30_000) ->
+        {:error, "timeout_ms must be between 100 and 30000"}
+
+      not valid_timeout?(params["poll_ms"], 50, 2_000) ->
+        {:error, "poll_ms must be between 50 and 2000"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp validate_action_params("settle", params) do
+    cond do
+      not valid_timeout?(params["timeout_ms"], 100, 30_000) ->
+        {:error, "timeout_ms must be between 100 and 30000"}
+
+      not valid_timeout?(params["quiet_ms"], 50, 5_000) ->
+        {:error, "quiet_ms must be between 50 and 5000"}
+
+      not valid_timeout?(params["poll_ms"], 25, 1_000) ->
+        {:error, "poll_ms must be between 25 and 1000"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp valid_timeout?(nil, _min, _max), do: true
+  defp valid_timeout?(v, min, max) when is_number(v), do: v >= min and v <= max
+  defp valid_timeout?(_, _min, _max), do: false
+
+  defp validate_action_params("find", params) do
+    cond do
+      not is_binary(params["text"]) or String.trim(params["text"]) == "" ->
+        {:error, "find requires a non-empty text query"}
+
+      params["limit"] != nil and not valid_timeout?(params["limit"], 1, 20) ->
+        {:error, "limit must be between 1 and 20"}
+
+      true ->
+        :ok
+    end
+  end
 
   defp validate_region(%{"x" => x, "y" => y, "width" => w, "height" => h})
        when is_integer(x) and is_integer(y) and is_integer(w) and is_integer(h) and

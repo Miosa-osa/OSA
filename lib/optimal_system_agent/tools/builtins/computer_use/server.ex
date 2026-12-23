@@ -23,7 +23,12 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
     element_refs: %{},
     last_tree: nil,
     tree_fetched_at: 0,
-    step_counter: 0
+    step_counter: 0,
+    tree_scope: nil,
+    # Model-space (returned screenshot) pixels -> OS logical points. Set by the
+    # screenshot action after normalization; 1.0 when no screenshot was taken
+    # or the adapter has no display metadata.
+    coord_scale: %{x: 1.0, y: 1.0}
   ]
 
   # ── Public API ──────────────────────────────────────────────────────
@@ -37,9 +42,15 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
     GenServer.start(__MODULE__, opts)
   end
 
+  # Must exceed the adapter's own worst-case deadline (BoundedCmd's 120 s
+  # default) and the maximum `wait` (30 s). At 30 s a slow screenshot/AX walk
+  # timed out the call while the subprocess kept running — and the handler then
+  # retried, re-executing side effects.
+  @call_timeout_ms 130_000
+
   @doc "Execute an action through the server. Returns :ok | {:ok, result} | {:error, reason}."
   def execute(pid, action, params) do
-    GenServer.call(pid, {:execute, action, params}, 30_000)
+    GenServer.call(pid, {:execute, action, params}, @call_timeout_ms)
   end
 
   # ── GenServer Callbacks ─────────────────────────────────────────────
@@ -107,10 +118,13 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
   defp dispatch("screenshot", params, state) do
     case state.adapter.screenshot(params) do
       {:ok, path} ->
+        {path, media_type, coord_scale} = normalize_screenshot(state, path, params)
+        state = %{state | coord_scale: coord_scale}
+
         case File.read(path) do
           {:ok, data} ->
             b64 = Base.encode64(data)
-            {{:ok, {:image, %{media_type: "image/png", data: b64, path: path}}}, bump_step(state)}
+            {{:ok, {:image, %{media_type: media_type, data: b64, path: path}}}, bump_step(state)}
 
           {:error, _} ->
             {{:ok, "Screenshot saved to #{path} but could not read file"}, bump_step(state)}
@@ -126,11 +140,13 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
   end
 
   defp dispatch("click", %{"x" => x, "y" => y}, state) do
+    {x, y} = scale_point(x, y, state)
     result = state.adapter.click(x, y)
     {format_result(result, "Click at (#{x}, #{y})"), bump_step(state)}
   end
 
   defp dispatch("double_click", %{"x" => x, "y" => y}, state) do
+    {x, y} = scale_point(x, y, state)
     result = state.adapter.double_click(x, y)
     {format_result(result, "Double click at (#{x}, #{y})"), bump_step(state)}
   end
@@ -153,16 +169,21 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
   end
 
   defp dispatch("move_mouse", %{"x" => x, "y" => y}, state) do
+    {x, y} = scale_point(x, y, state)
     result = state.adapter.move_mouse(x, y)
     {format_result(result, "Mouse moved to (#{x}, #{y})"), bump_step(state)}
   end
 
   defp dispatch("drag", %{"x" => x, "y" => y, "region" => %{"x" => tx, "y" => ty}}, state) do
+    {x, y} = scale_point(x, y, state)
+    {tx, ty} = scale_point(tx, ty, state)
     result = state.adapter.drag(x, y, tx, ty)
     {format_result(result, "Dragged from (#{x},#{y}) to (#{tx},#{ty})"), bump_step(state)}
   end
 
   defp dispatch("drag", %{"x" => x, "y" => y, "target_x" => tx, "target_y" => ty}, state) do
+    {x, y} = scale_point(x, y, state)
+    {tx, ty} = scale_point(tx, ty, state)
     result = state.adapter.drag(x, y, tx, ty)
     {format_result(result, "Dragged from (#{x},#{y}) to (#{tx},#{ty})"), bump_step(state)}
   end
@@ -191,11 +212,37 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
       case tree_result do
         {:ok, raw_elements} ->
           parsed = Accessibility.parse_tree(raw_elements)
-          {tree_text, refs} = Accessibility.assign_refs(parsed)
+          {tree_text, refs} = Accessibility.assign_refs(parsed, tree_opts(params))
+          hash = Accessibility.tree_hash(tree_text)
+          scope = tree_scope(params)
+          prev_refs = state.element_refs
+          prev_scope = state.tree_scope
 
-          state = %{state | last_tree: tree_text, tree_fetched_at: now, element_refs: refs}
+          can_diff =
+            map_size(prev_refs) > 0 and (prev_scope == nil or prev_scope == scope)
 
-          {{:ok, tree_text}, state}
+          reply =
+            if can_diff and not force and params["full"] != true and params["diff"] != false do
+              case Accessibility.diff_trees(prev_refs, refs) do
+                "" ->
+                  "No changes since the last snapshot (hash #{hash}). Refs are unchanged."
+
+                diff ->
+                  "Changes since the last snapshot (hash #{hash}; unchanged elements omitted):\n#{diff}"
+              end
+            else
+              tree_text
+            end
+
+          state = %{
+            state
+            | last_tree: reply,
+              tree_fetched_at: now,
+              element_refs: refs,
+              tree_scope: scope
+          }
+
+          {{:ok, reply}, state}
 
         {:error, _} = err ->
           {err, state}
@@ -274,10 +321,32 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
     end
   end
 
+  defp dispatch("right_click", %{"x" => x, "y" => y} = params, state) do
+    {x, y} = scale_point(x, y, state)
+
+    adapter_ok(
+      state,
+      :right_click,
+      [Map.merge(params, %{"x" => x, "y" => y})],
+      "Right click at (#{x}, #{y})"
+    )
+  end
+
   defp dispatch("right_click", params, state) do
     with_target(params, state, fn resolved ->
       adapter_ok(state, :right_click, [resolved], "Right click")
     end)
+  end
+
+  defp dispatch("triple_click", %{"x" => x, "y" => y} = params, state) do
+    {x, y} = scale_point(x, y, state)
+
+    adapter_ok(
+      state,
+      :triple_click,
+      [Map.merge(params, %{"x" => x, "y" => y})],
+      "Triple click at (#{x}, #{y})"
+    )
   end
 
   defp dispatch("triple_click", params, state) do
@@ -344,20 +413,145 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
   defp dispatch("cursor_position", params, state), do: dispatch("cursor", params, state)
 
   defp dispatch("middle_click", %{"x" => x, "y" => y}, state) do
+    {x, y} = scale_point(x, y, state)
     adapter_ok(state, :middle_click, [x, y], "Middle click at (#{x}, #{y})")
   end
 
   defp dispatch("left_mouse_down", %{"x" => x, "y" => y}, state) do
+    {x, y} = scale_point(x, y, state)
     adapter_ok(state, :left_mouse_down, [x, y], "Mouse down at (#{x}, #{y})")
   end
 
   defp dispatch("left_mouse_up", %{"x" => x, "y" => y}, state) do
+    {x, y} = scale_point(x, y, state)
     adapter_ok(state, :left_mouse_up, [x, y], "Mouse up at (#{x}, #{y})")
   end
 
   defp dispatch("hold_key", %{"text" => combo} = params, state) do
     duration = Map.get(params, "duration", 1)
     adapter_ok(state, :hold_key, [combo, duration], "Held key #{combo}")
+  end
+
+  # ── Batched execution & condition waits ──────────────────────────────
+
+  defp dispatch("act", %{"steps" => steps} = params, state)
+       when is_list(steps) and steps != [] do
+    stop_on_error = Map.get(params, "stop_on_error", true) != false
+    total = length(steps)
+
+    {lines, state, status} =
+      steps
+      |> Enum.with_index(1)
+      |> Enum.reduce_while({[], state, :ok}, fn {step, idx}, {acc, st, _} ->
+        action = to_string(step["action"] || "")
+        step_params = Map.delete(step, "action")
+        {result, st} = dispatch(action, step_params, st)
+        line = "#{idx}. #{action}: #{describe_result(result)}"
+
+        case result do
+          {:error, _reason} ->
+            if stop_on_error do
+              remaining = total - idx
+
+              tail =
+                if remaining > 0 do
+                  ["Not executed: #{remaining} remaining step(s) after step #{idx} failed."]
+                else
+                  []
+                end
+
+              {:halt, {acc ++ [line | tail], st, :error}}
+            else
+              {:cont, {acc ++ [line], st, :ok}}
+            end
+
+          _ ->
+            {:cont, {acc ++ [line], st, :ok}}
+        end
+      end)
+
+    text =
+      Enum.join(["Act (#{length(lines)} line(s), stop_on_error=#{stop_on_error})" | lines], "\n")
+
+    case status do
+      :error -> {{:error, text}, state}
+      :ok -> {{:ok, text}, state}
+    end
+  end
+
+  defp dispatch("act", _params, state) do
+    {{:error, "act requires a non-empty steps list"}, state}
+  end
+
+  defp dispatch("wait_for", params, state) do
+    timeout = clamp_int(params["timeout_ms"], 5_000, 100, 30_000)
+    poll = clamp_int(params["poll_ms"], 200, 50, 2_000)
+    started = System.monotonic_time(:millisecond)
+    do_wait_for(params, state, started, started + timeout, poll)
+  end
+
+  defp dispatch("settle", params, state) do
+    timeout = clamp_int(params["timeout_ms"], 3_000, 100, 30_000)
+    quiet = clamp_int(params["quiet_ms"], 250, 50, 5_000)
+    poll = clamp_int(params["poll_ms"], 100, 25, 1_000)
+    started = System.monotonic_time(:millisecond)
+    do_settle(params, state, started, started + timeout, quiet, poll, nil, started)
+  end
+
+  defp dispatch("find", %{"text" => query} = params, state)
+       when is_binary(query) and query != "" do
+    alias OptimalSystemAgent.Tools.Builtins.ComputerUse.Accessibility
+
+    limit = clamp_int(params["limit"], 5, 1, 20)
+
+    tree_result =
+      if targeted_snapshot?(params) and exports?(state.adapter, :snapshot, 1) do
+        state.adapter.snapshot(params)
+      else
+        state.adapter.get_tree()
+      end
+
+    case tree_result do
+      {:ok, raw_elements} ->
+        parsed = Accessibility.parse_tree(raw_elements)
+        {tree_text, refs} = Accessibility.assign_refs(parsed, tree_opts(params))
+        now = System.monotonic_time(:millisecond)
+
+        state = %{
+          state
+          | last_tree: tree_text,
+            tree_fetched_at: now,
+            element_refs: refs,
+            tree_scope: tree_scope(params)
+        }
+
+        matches = Accessibility.find_elements(parsed, query, role: params["role"], limit: limit)
+        hash = Accessibility.tree_hash(tree_text)
+
+        if matches == [] do
+          {{:ok, "No elements matched #{inspect(query)} (tree hash #{hash})."}, state}
+        else
+          lines =
+            Enum.map(matches, fn {score, elem} ->
+              ref = Enum.find_value(refs, fn {r, e} -> if e == elem, do: r end)
+              tag = if ref, do: "[#{ref}]", else: "  "
+
+              "#{tag} #{elem.role} \"#{elem.name}\" (#{elem.x},#{elem.y}) " <>
+                "size=#{elem.width}x#{elem.height} score=#{Float.round(score * 1.0, 2)}"
+            end)
+
+          {{:ok,
+            "Matches for #{inspect(query)} (tree hash #{hash}):\n" <> Enum.join(lines, "\n")},
+           state}
+        end
+
+      {:error, _} = err ->
+        {err, state}
+    end
+  end
+
+  defp dispatch("find", _params, state) do
+    {{:error, "find requires a non-empty text query"}, state}
   end
 
   defp dispatch(action, _params, state) do
@@ -502,5 +696,235 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
 
   defp schedule_idle_timeout(ms) do
     Process.send_after(self(), :idle_timeout, ms)
+  end
+
+  # ── Coordinate mapping ──────────────────────────────────────────────
+
+  # Model coordinates are read from the screenshot it was shown. That image
+  # is normalized to logical-point dimensions (capped), so multiply by the
+  # stored factor to get OS points. AX-derived targets bypass this (they are
+  # already logical points).
+  defp scale_point(x, y, %{coord_scale: %{x: sx, y: sy}})
+       when is_number(x) and is_number(y) do
+    if sx == 1.0 and sy == 1.0, do: {round(x), round(y)}, else: {round(x * sx), round(y * sy)}
+  end
+
+  defp scale_point(x, y, _state), do: {x, y}
+
+  # ── Tree helpers ────────────────────────────────────────────────────
+
+  defp tree_opts(params) do
+    compact = params["compact"] == true
+    interactive_only = params["interactive_only"] == true or compact
+
+    []
+    |> then(fn o -> if interactive_only, do: [{:interactive_only, true} | o], else: o end)
+    |> then(fn o -> if compact, do: [{:max_chars, 4000} | o], else: o end)
+  end
+
+  defp tree_scope(params), do: {params["app"], params["window_id"]}
+
+  defp describe_result({:ok, msg}) when is_binary(msg), do: msg
+  defp describe_result({:ok, {:image, _}}), do: "screenshot captured"
+  defp describe_result({:ok, other}), do: inspect(other)
+  defp describe_result(:ok), do: "ok"
+  defp describe_result({:error, reason}), do: "ERROR: #{reason}"
+  defp describe_result(other), do: inspect(other)
+
+  defp clamp_int(v, _default, min_v, max_v) when is_number(v),
+    do: v |> round() |> max(min_v) |> min(max_v)
+
+  defp clamp_int(_v, default, _min_v, _max_v), do: default
+
+  # Fetch a fresh tree, parse + assign refs, update the cache state.
+  defp refresh_tree(params, state) do
+    alias OptimalSystemAgent.Tools.Builtins.ComputerUse.Accessibility
+
+    tree_result =
+      if targeted_snapshot?(params) and exports?(state.adapter, :snapshot, 1) do
+        state.adapter.snapshot(params)
+      else
+        state.adapter.get_tree()
+      end
+
+    case tree_result do
+      {:ok, raw_elements} ->
+        parsed = Accessibility.parse_tree(raw_elements)
+        {text, refs} = Accessibility.assign_refs(parsed, tree_opts(params))
+        now = System.monotonic_time(:millisecond)
+
+        state = %{
+          state
+          | last_tree: text,
+            tree_fetched_at: now,
+            element_refs: refs,
+            tree_scope: tree_scope(params)
+        }
+
+        {{:ok, text, refs}, state}
+
+      {:error, _} = err ->
+        {err, state}
+    end
+  end
+
+  # ── wait_for / settle ───────────────────────────────────────────────
+
+  defp do_wait_for(params, state, started, deadline, poll) do
+    alias OptimalSystemAgent.Tools.Builtins.ComputerUse.Accessibility
+
+    case refresh_tree(params, state) do
+      {{:ok, text, refs}, state} ->
+        if condition_met?(params, text, refs) do
+          elapsed = System.monotonic_time(:millisecond) - started
+
+          {{:ok, "Condition met after #{elapsed}ms (hash #{Accessibility.tree_hash(text)})"},
+           state}
+        else
+          now = System.monotonic_time(:millisecond)
+
+          if now >= deadline do
+            {{:error,
+              "wait_for timed out after #{now - started}ms; condition not met " <>
+                "(hash #{Accessibility.tree_hash(text)})"}, state}
+          else
+            Process.sleep(min(poll, max(deadline - now, 1)))
+            do_wait_for(params, state, started, deadline, poll)
+          end
+        end
+
+      {{:error, reason}, state} ->
+        {{:error, "wait_for failed: #{reason}"}, state}
+    end
+  end
+
+  defp condition_met?(params, text, refs) do
+    gone = params["gone"] == true
+    down = String.downcase(text)
+
+    checks =
+      [
+        if(is_binary(params["text"]) and params["text"] != "",
+          do: String.contains?(down, String.downcase(params["text"]))
+        ),
+        if(is_binary(params["window_title"]) and params["window_title"] != "",
+          do: String.contains?(down, String.downcase(params["window_title"]))
+        ),
+        if(is_binary(params["target"]) and params["target"] != "",
+          do: Map.has_key?(refs, params["target"])
+        )
+      ]
+      |> Enum.reject(&is_nil/1)
+
+    present = checks != [] and Enum.any?(checks)
+    if gone, do: not present, else: present
+  end
+
+  defp do_settle(params, state, started, deadline, quiet, poll, last_hash, quiet_since) do
+    alias OptimalSystemAgent.Tools.Builtins.ComputerUse.Accessibility
+
+    case refresh_tree(params, state) do
+      {{:ok, text, _refs}, state} ->
+        hash = Accessibility.tree_hash(text)
+        now = System.monotonic_time(:millisecond)
+
+        {last_hash, quiet_since} =
+          if hash == last_hash, do: {last_hash, quiet_since}, else: {hash, now}
+
+        if now - quiet_since >= quiet do
+          {{:ok, "Settled after #{now - started}ms (hash #{hash})"}, state}
+        else
+          if now >= deadline do
+            {{:error,
+              "settle timed out after #{now - started}ms; UI still changing (hash #{hash})"},
+             state}
+          else
+            Process.sleep(min(poll, max(deadline - now, 1)))
+            do_settle(params, state, started, deadline, quiet, poll, last_hash, quiet_since)
+          end
+        end
+
+      {{:error, reason}, state} ->
+        {{:error, "settle failed: #{reason}"}, state}
+    end
+  end
+
+  # ── Screenshot normalization ────────────────────────────────────────
+
+  # Resize the capture to logical-point dimensions (capped to the model's
+  # image budget: 1568 px longest edge, 1.15 MP) and encode as JPEG. Returns
+  # {path, media_type, coordinate_scale}. Falls back to the raw PNG whenever
+  # display metadata or the conversion is unavailable.
+  defp normalize_screenshot(_state, path, %{"raw" => true}) do
+    {path, "image/png", %{x: 1.0, y: 1.0}}
+  end
+
+  defp normalize_screenshot(state, path, params) do
+    with true <- exports?(state.adapter, :screen_info, 0),
+         {:ok, %{width: lw, height: lh}} <- state.adapter.screen_info(),
+         {:ok, _pw, _ph} <- png_dimensions(path) do
+      {lw, lh} = logical_dims(params, lw, lh)
+      cap = min(1.0, min(1568 / max(lw, lh), :math.sqrt(1_150_000 / (lw * lh))))
+      ow = max(1, round(lw * cap))
+      oh = max(1, round(lh * cap))
+      out = Path.rootname(path) <> ".jpg"
+
+      args = [
+        "-z",
+        to_string(oh),
+        to_string(ow),
+        "-s",
+        "format",
+        "jpeg",
+        "-s",
+        "formatOptions",
+        "80",
+        "--out",
+        out,
+        path
+      ]
+
+      case OptimalSystemAgent.Tools.BoundedCmd.run("sips", args,
+             label: "sips",
+             target: "screenshot"
+           ) do
+        {:ok, _, 0} ->
+          if File.regular?(out) do
+            _ = File.rm(path)
+            {out, "image/jpeg", %{x: lw / ow, y: lh / oh}}
+          else
+            {path, "image/png", %{x: 1.0, y: 1.0}}
+          end
+
+        _ ->
+          {path, "image/png", %{x: 1.0, y: 1.0}}
+      end
+    else
+      _ -> {path, "image/png", %{x: 1.0, y: 1.0}}
+    end
+  rescue
+    _ -> {path, "image/png", %{x: 1.0, y: 1.0}}
+  end
+
+  defp logical_dims(%{"region" => %{"width" => w, "height" => h}}, _lw, _lh)
+       when is_integer(w) and is_integer(h) and w > 0 and h > 0,
+       do: {w, h}
+
+  defp logical_dims(_params, lw, lh), do: {lw, lh}
+
+  defp png_dimensions(path) do
+    with {:ok, f} <- File.open(path, [:read, :binary]) do
+      try do
+        case IO.binread(f, 24) do
+          <<0x89, "PNG\r\n", 0x1A, 0x0A, _len::32, "IHDR", w::32, h::32, _::binary>> ->
+            {:ok, w, h}
+
+          _ ->
+            :error
+        end
+      after
+        File.close(f)
+      end
+    end
   end
 end

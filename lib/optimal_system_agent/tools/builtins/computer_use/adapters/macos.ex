@@ -87,6 +87,46 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Adapters.MacOS do
       {:error, "Screenshot failed: #{inspect(e)}"}
   end
 
+  @doc """
+  Logical bounds and backing scale of the main display, via AppKit (JXA).
+
+  `screencapture` returns device pixels (2x on Retina) while AX frames and
+  CGEvent input use logical points. The server uses this to resize screenshots
+  to point dimensions and map model coordinates back to points.
+  """
+  @spec screen_info() ::
+          {:ok, %{width: integer(), height: integer(), scale: number()}} | {:error, String.t()}
+  def screen_info do
+    script =
+      ~s|ObjC.import("AppKit"); var s=$.NSScreen.mainScreen; JSON.stringify({width:s.frame.size.width,height:s.frame.size.height,scale:s.backingScaleFactor})|
+
+    case BoundedCmd.run("osascript", ["-l", "JavaScript", "-e", script],
+           label: "screen info",
+           target: "the macOS window server"
+         ) do
+      {:ok, output, 0} ->
+        with {:ok, %{"width" => w, "height" => h} = decoded} <-
+               Jason.decode(String.trim(output)),
+             true <- is_number(w) and is_number(h) and w > 0 and h > 0 do
+          scale =
+            case decoded["scale"] do
+              s when is_number(s) and s > 0 -> s
+              _ -> 1.0
+            end
+
+          {:ok, %{width: round(w), height: round(h), scale: scale}}
+        else
+          _ -> {:error, "Could not parse screen info: #{String.trim(output)}"}
+        end
+
+      {:ok, output, code} ->
+        {:error, "Screen info failed (exit #{code}): #{String.trim(output)}"}
+
+      {:timeout, why} ->
+        {:error, why}
+    end
+  end
+
   # ── Behaviour Callbacks ──────────────────────────────────────────────
 
   def available? do

@@ -41,6 +41,14 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Prompt do
     **screenshot** — Capture the full screen or a region.
       - Optional `region` object: `{x, y, width, height}` (all non-negative integers; width/height > 0).
       - Returns an image payload the model can inspect for visual context.
+      - On macOS the image is normalized to logical-point size and JPEG-encoded; coordinates you
+        read from the returned image are mapped back to OS points automatically.
+      - Pass `raw: true` to receive the unresized PNG.
+
+    **find** — Search the accessibility tree by visible text (case-insensitive) instead of
+      reading the whole tree. Optional `role` filter (e.g. `"button"`) and `limit` (default 5).
+      Returns matching elements with their refs, positions, and scores. Prefer this before
+      `get_tree` when you know what you are looking for.
 
     **click** — Single left-click at coordinates or an accessibility element ref.
       - Provide `x` + `y` (non-negative integers), OR
@@ -68,6 +76,26 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Prompt do
     **get_tree** — Return a compact accessibility tree for the active application.
       - To inspect an application behind the active window, pass its `app` or a `window_id`
         returned by `list_windows`. Do not act on the foreground application as a substitute.
+      - After the first snapshot, calls return only the changes since the previous one (with
+        the unchanged refs still valid). Pass `full: true` to force the whole tree, or
+        `force_refresh: true` to bypass the short cache.
+      - `compact: true` drops non-interactive lines and caps the output length.
+
+    **act** — Run several actions in ONE tool call, in order.
+      - `steps` (required): non-empty list of action objects, e.g.
+        `[{"action":"click","target":"e3"},{"action":"type","text":"hello"},{"action":"key","text":"enter"}]`.
+      - Stops at the first failing step and marks the rest "Not executed".
+      - Use this instead of separate calls whenever the next action does not depend on what
+        the screen looks like in between.
+
+    **wait_for** — Wait until a UI condition becomes true (polls the tree; no blind sleep).
+      - Conditions: `text` (visible text), `window_title`, or `target` (element ref appears).
+      - Optional `gone: true` waits until the condition is no longer true.
+      - `timeout_ms` (default 5000, max 30000), `poll_ms` (default 200).
+
+    **settle** — Wait until the accessibility tree stops changing (default quiet 250 ms,
+      timeout 3000 ms). Use after a click that opens a panel or navigates, before reading the
+      new state.
 
     **close_window** — Close exactly one window identified by `list_windows`.
       - Re-run `list_windows` afterward and only report success when the target is absent.
