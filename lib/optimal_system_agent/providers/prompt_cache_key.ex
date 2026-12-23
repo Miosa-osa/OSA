@@ -10,7 +10,8 @@ defmodule OptimalSystemAgent.Providers.PromptCacheKey do
   * Explicit `:prompt_cache_key` wins (e.g. a sub-agent scope).
   * Otherwise the key derives from `:session_id` (or `:cache_scope`).
   * Providers that do not speak the field (`:anthropic`, `:google`, `:bedrock`,
-    `:ollama`, …) get `nil`: Anthropic uses `cache_control` breakpoints instead,
+    `:ollama`, …) get `nil`: Anthropic uses its own block-level cache markers
+    instead,
     and an unknown top-level field is a 400 on many endpoints.
   * Keys longer than #{64} bytes are hashed to a deterministic SHA-256 hex
     digest so a long session id never overflows a provider's field limit.
