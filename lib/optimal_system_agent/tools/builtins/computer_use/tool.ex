@@ -195,6 +195,11 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Tool do
         "limit" => %{
           "type" => "integer",
           "description" => "For find: maximum number of matches (default 5, max 20)"
+        },
+        "confirmed" => %{
+          "type" => "boolean",
+          "description" =>
+            "Set true ONLY after the user explicitly confirmed a consequential action (pay, send, delete, submit, confirm)"
         }
       },
       "required" => ["action"]

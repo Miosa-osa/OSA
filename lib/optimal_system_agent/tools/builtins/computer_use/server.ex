@@ -82,8 +82,15 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
   @impl true
   def handle_call({:execute, action, params}, _from, state) do
     state = reset_idle_timer(state)
-    {result, state} = dispatch(action, params, state)
-    {:reply, result, state}
+
+    case policy_gate(action, params, state) do
+      :ok ->
+        {result, state} = dispatch(action, params, state)
+        {:reply, result, state}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+    end
   end
 
   @impl true
@@ -445,7 +452,13 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
       |> Enum.reduce_while({[], state, :ok}, fn {step, idx}, {acc, st, _} ->
         action = to_string(step["action"] || "")
         step_params = Map.delete(step, "action")
-        {result, st} = dispatch(action, step_params, st)
+
+        {result, st} =
+          case policy_gate(action, step_params, st) do
+            :ok -> dispatch(action, step_params, st)
+            {:error, reason} -> {{:error, reason}, st}
+          end
+
         line = "#{idx}. #{action}: #{describe_result(result)}"
 
         case result do
@@ -848,6 +861,33 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Server do
         {{:error, "settle failed: #{reason}"}, state}
     end
   end
+
+  # ── Policy gate ─────────────────────────────────────────────────────
+
+  defp policy_gate(action, params, state) do
+    alias OptimalSystemAgent.Tools.Builtins.ComputerUse.Policy
+
+    {name, role} = target_identity(params, state)
+
+    case Policy.review(to_string(action), params,
+           target_name: name,
+           target_role: role,
+           confirmed: params["confirmed"] == true
+         ) do
+      :allow -> :ok
+      {:deny, reason} -> {:error, "Blocked: #{reason}"}
+      {:ask, reason} -> {:error, "Approval required: #{reason}"}
+    end
+  end
+
+  defp target_identity(%{"target" => ref}, state) when is_binary(ref) do
+    case Map.get(state.element_refs, ref) do
+      %{name: name, role: role} -> {name, role}
+      _ -> {nil, nil}
+    end
+  end
+
+  defp target_identity(_params, _state), do: {nil, nil}
 
   # ── Screenshot normalization ────────────────────────────────────────
 

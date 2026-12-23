@@ -47,11 +47,21 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Handler do
   @spec check_permissions(map(), UseContext.t()) ::
           {:allow, map()} | {:deny, String.t()} | {:ask, String.t()}
   def check_permissions(input, _ctx) do
-    if Application.get_env(:optimal_system_agent, :computer_use_enabled) === true do
-      {:allow, input}
-    else
-      {:deny,
-       "Access denied: computer_use is not enabled. Set computer_use_enabled: true in OSA config."}
+    cond do
+      Application.get_env(:optimal_system_agent, :computer_use_enabled) !== true ->
+        {:deny,
+         "Access denied: computer_use is not enabled. Set computer_use_enabled: true in OSA config."}
+
+      true ->
+        action = to_string(input["action"] || "")
+
+        case OptimalSystemAgent.Tools.Builtins.ComputerUse.Policy.review(action, input,
+               confirmed: input["confirmed"] == true
+             ) do
+          :allow -> {:allow, input}
+          {:deny, reason} -> {:deny, "Blocked: #{reason}"}
+          {:ask, reason} -> {:ask, reason}
+        end
     end
   end
 

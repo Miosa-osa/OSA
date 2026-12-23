@@ -277,6 +277,66 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.ServerBatchWaitTest do
     end
   end
 
+  describe "policy gate" do
+    test "clicking a Pay button asks for confirmation; confirmed: true proceeds" do
+      tree = [
+        %{
+          role: "button",
+          name: "Pay now",
+          x: 100,
+          y: 100,
+          width: 80,
+          height: 30,
+          pid: 42,
+          actions: ["AXPress"]
+        }
+      ]
+
+      pid = start_server([tree])
+      {:ok, _} = Server.execute(pid, "get_tree", %{})
+
+      assert {:error, "Approval required: " <> _} =
+               Server.execute(pid, "click", %{"target" => "e0"})
+
+      refute_received {:click, _, _}
+
+      assert {:ok, _} = Server.execute(pid, "click", %{"target" => "e0", "confirmed" => true})
+      assert_received {:click, 140, 115}
+    end
+
+    test "typing a secret is blocked" do
+      pid = start_server([@tree_a])
+
+      assert {:error, "Blocked: " <> _} =
+               Server.execute(pid, "type", %{"text" => "sk-abcdefghijklmnopqrstuvwx"})
+    end
+
+    test "act steps also pass through the policy gate" do
+      tree = [
+        %{
+          role: "button",
+          name: "Delete",
+          x: 100,
+          y: 100,
+          width: 80,
+          height: 30,
+          pid: 42,
+          actions: ["AXPress"]
+        }
+      ]
+
+      pid = start_server([tree])
+      {:ok, _} = Server.execute(pid, "get_tree", %{})
+
+      assert {:error, text} =
+               Server.execute(pid, "act", %{
+                 "steps" => [%{"action" => "click", "target" => "e0"}]
+               })
+
+      assert text =~ "Approval required"
+    end
+  end
+
   describe "find" do
     test "finds a matching element and returns its ref" do
       pid = start_server([@tree_a])

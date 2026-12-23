@@ -106,8 +106,9 @@ Full raw reports live at `/tmp/osa-research-20261222/` on the research machine.
 8. **Keyframe doom-loop check O(n²) → O(1)** — reads only the last 16 KB of the journal.
 9. **`ImageBudget` skips text-only bodies** — no full JSON re-serialize when there are no images.
 10. **Memory prefetch wait 2 s → 250 ms** — on timeout the turn continues without memory instead of running a second synchronous search.
+11. **Computer-use policy gate (`ComputerUse.Policy`)** — hard human-control floor (typing secrets/credentials, password/2FA/OTP/verification-code controls denied outright) and consequential-action confirmation (Pay/Buy/Delete/Send/Submit/Confirm return "Approval required" until retried with `confirmed: true` after asking the user). Enforced on single actions and every step of `act`.
 
-Tests: 323 targeted tests green (computer_use, permissions, image budget, multimodal assembly).
+Tests: 323+ targeted tests green (computer_use, policy, permissions, image budget, multimodal assembly).
 
 ### Phase 1 — native helper + grounding (next)
 
@@ -125,7 +126,7 @@ Tests: 323 targeted tests green (computer_use, permissions, image budget, multim
 
 ### Phase 2 — policy, planning, reliability
 
-- `ComputerUse.Policy.Review` single gate: hard human-control floor (passwords, 2FA/OTP, secret patterns, lock screen, OS permission dialogs), checkout-page always-ask, payment/delete/send gates, 30 s confirm (timeout = deny).
+- Extend `ComputerUse.Policy` (hard floor + consequential gate landed in Phase 0): checkout-page always-ask rules, 30 s confirm card (timeout = deny), OS permission dialogs, lock screen.
 - Auto-verify UI event after mutating actions (Optimal handler pattern).
 - Machine-work checklist: for multi-step machine/desktop turns, instruct `task_write` first and continue until items are done; stop only at a real wall.
 - Guard rails: idempotency key + canonical args hash, 5-step doom-loop window (reflect at 2, halt at 4), uncertain-action requires `observe` before next mutation.

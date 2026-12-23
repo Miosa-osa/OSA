@@ -97,6 +97,14 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Prompt do
       timeout 3000 ms). Use after a click that opens a panel or navigates, before reading the
       new state.
 
+    SAFETY:
+      - Hard human-control floor (never overridable): typing API keys, tokens, passwords, or
+        private keys, and acting on password / 2FA / OTP / verification-code controls, is
+        blocked. Ask the user to do that step themselves.
+      - Consequential controls (Pay, Buy, Delete, Send, Submit, Confirm, Subscribe, ...) return
+        "Approval required". Call `ask_user` for explicit confirmation, then retry the action
+        with `confirmed: true`.
+
     **close_window** — Close exactly one window identified by `list_windows`.
       - Re-run `list_windows` afterward and only report success when the target is absent.
       - Interactive controls receive refs such as `[e3] button "Close"`.
