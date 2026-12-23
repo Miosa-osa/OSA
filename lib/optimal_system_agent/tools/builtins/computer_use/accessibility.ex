@@ -22,14 +22,29 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Accessibility do
   end
 
   defp normalize_element(elem) when is_map(elem) do
+    x = get_field(elem, :x, 0)
+    y = get_field(elem, :y, 0)
+    width = get_field(elem, :width, 0)
+    height = get_field(elem, :height, 0)
+    cx = get_field(elem, :cx, nil)
+    cy = get_field(elem, :cy, nil)
+
     %{
       role: get_field(elem, :role, "unknown"),
+      ax_role: get_field(elem, :ax_role, ""),
+      subrole: get_field(elem, :subrole, ""),
+      title: get_field(elem, :title, ""),
+      description: get_field(elem, :description, ""),
       name: get_field(elem, :name, ""),
       value: get_field(elem, :value, ""),
-      x: get_field(elem, :x, 0),
-      y: get_field(elem, :y, 0),
-      width: get_field(elem, :width, 0),
-      height: get_field(elem, :height, 0),
+      x: x,
+      y: y,
+      width: width,
+      height: height,
+      cx: if(is_number(cx), do: cx, else: x + width / 2),
+      cy: if(is_number(cy), do: cy, else: y + height / 2),
+      source: get_field(elem, :source, "app"),
+      depth: get_field(elem, :depth, 0),
       pid: get_field(elem, :pid, nil),
       path: get_field(elem, :path, []),
       identifier: get_field(elem, :identifier, ""),

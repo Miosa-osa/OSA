@@ -46,7 +46,8 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.UI do
     %{
       kind: "computer_use_screenshot",
       path: path,
-      media_type: Map.get(meta, :media_type, "image/png")
+      media_type: Map.get(meta, :media_type, "image/png"),
+      caption: Map.get(meta, :caption)
     }
   end
 

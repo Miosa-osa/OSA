@@ -27,6 +27,22 @@ import Foundation
 import ScreenCaptureKit
 
 // ---------------------------------------------------------------------------
+// One-shot capture mode (computer_use screenshots)
+// ---------------------------------------------------------------------------
+
+let rawArguments = Array(CommandLine.arguments.dropFirst())
+if rawArguments.contains("--capture") {
+    let oneShot: OneShotConfig
+    do {
+        oneShot = try OneShotConfig.parse(rawArguments)
+    } catch {
+        fputs("[ScreenShare] invalid_arguments\n", stderr)
+        exit(64)
+    }
+    OneShotCapture.run(oneShot)
+}
+
+// ---------------------------------------------------------------------------
 // Parse CLI arguments
 // ---------------------------------------------------------------------------
 
