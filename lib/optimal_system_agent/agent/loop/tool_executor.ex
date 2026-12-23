@@ -1595,6 +1595,7 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
     # Normalize result for hooks/events
     result_str =
       case tool_result do
+        {:image, _mt, _b64, path, _caption} -> "[image: #{path}]"
         {:image, _mt, _b64, path} -> "[image: #{path}]"
         text when is_binary(text) -> text
         other -> inspect(other)
@@ -1845,6 +1846,23 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
     # the exact tool that was called (required by Ollama and OpenAI-compat).
     tool_msg =
       case tool_result do
+        {:image, media_type, b64, path, caption} ->
+          text =
+            case caption do
+              c when is_binary(c) and c != "" -> "Image: #{path}\n" <> c
+              _ -> "Image: #{path}"
+            end
+
+          %{
+            role: "tool",
+            tool_call_id: tool_call.id,
+            name: tool_call.name,
+            content: [
+              %{type: "text", text: text},
+              %{type: "image", source: %{type: "base64", media_type: media_type, data: b64}}
+            ]
+          }
+
         {:image, media_type, b64, path} ->
           %{
             role: "tool",
@@ -2214,8 +2232,8 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
       {:error, {:fatal, reason}} ->
         ToolError.fatal!(to_text(reason))
 
-      {:ok, {:image, %{media_type: mt, data: b64, path: p}}} ->
-        {:image, mt, b64, p}
+      {:ok, {:image, %{media_type: mt, data: b64, path: p} = meta}} ->
+        {:image, mt, b64, p, Map.get(meta, :caption)}
 
       {:ok, content, metadata} when is_map(metadata) ->
         Process.put(:osa_tool_metadata, metadata)
@@ -2245,8 +2263,8 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
               )
 
               case Tools.execute(alt_tool, enriched_args) do
-                {:ok, {:image, %{media_type: mt, data: b64, path: p}}} ->
-                  {:image, mt, b64, p}
+                {:ok, {:image, %{media_type: mt, data: b64, path: p} = meta}} ->
+                  {:image, mt, b64, p, Map.get(meta, :caption)}
 
                 {:ok, alt_content} ->
                   "[used #{alt_tool} as fallback for #{tool_name}]\n#{alt_content}"
