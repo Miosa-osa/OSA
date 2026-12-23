@@ -522,7 +522,7 @@
     description: "Open models, serverless",
     group: "more",
     base_url: "https://api.fireworks.ai/inference/v1",
-    default_model: "accounts/fireworks/models/kimi-k2p7-code",
+    default_model: "auto",
     models: :dynamic,
     env_var: "FIREWORKS_API_KEY",
     requires_key: true,

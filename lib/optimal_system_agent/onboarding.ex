@@ -1034,6 +1034,25 @@ defmodule OptimalSystemAgent.Onboarding do
         api_key = Keyword.get(opts, :api_key) || System.get_env("MIOSA_API_KEY")
         fetch_openai_models("https://optimal.miosa.ai/v1", api_key)
 
+      "fireworks" ->
+        # Fireworks' offer is large and moves: routers plus the base models
+        # behind them, and what the key is entitled to is an account fact. Read
+        # it, and fall back to the curated list when Fireworks cannot be
+        # reached, so the picker still works offline.
+        case OptimalSystemAgent.Providers.FireworksModels.catalog(Keyword.get(opts, :api_key)) do
+          {:ok, models} ->
+            {:ok, Enum.map(models, &%{id: &1.id, name: &1.id, ctx: &1.ctx, tools: &1.tools})}
+
+          {:error, :unauthorized} ->
+            {:error, "Fireworks did not accept this key"}
+
+          {:error, _unreachable} ->
+            {:ok,
+             Enum.map(OptimalSystemAgent.Providers.FireworksModels.published(), fn id ->
+               %{id: id, name: id, ctx: nil, tools: true}
+             end)}
+        end
+
       "silk" ->
         ids =
           case OptimalSystemAgent.Providers.SilkModels.fetch(Keyword.get(opts, :api_key)) do
