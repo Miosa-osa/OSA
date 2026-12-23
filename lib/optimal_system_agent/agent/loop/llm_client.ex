@@ -1166,6 +1166,10 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
     # chunk point. A stream with any bytes flowing then never false-times-out.
     opts = Keyword.put(opts, :heartbeat, heartbeat)
 
+    # Transport scaffolding (no-op unless WebSocket transport is enabled and
+    # the provider supports it; SSE remains the default transport).
+    _ = maybe_preconnect_transport(provider, opts)
+
     Process.put(:osa_stream_start_time, System.monotonic_time(:millisecond))
 
     # Run the stream in a linked task so we can kill it on idle timeout.
@@ -1423,6 +1427,10 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
     # retire the coalescer process before returning.
     DeltaCoalescer.stop(coalescer)
 
+    # Record connection reuse for the transport pool (scaffolding; no-op when
+    # the WebSocket transport is disabled).
+    _ = maybe_release_transport(provider, opts)
+
     # Record provider telemetry
     stream_duration =
       System.monotonic_time(:millisecond) -
@@ -1479,6 +1487,22 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
 
   # Partial streamed text accumulated by the text_delta callback (reverse
   # iodata rows in :osa_stream_partial), joined for interrupt persistence.
+  defp maybe_preconnect_transport(provider, opts) do
+    OptimalSystemAgent.Providers.Transport.preconnect(provider, opts)
+  rescue
+    _ -> :ok
+  catch
+    _, _ -> :ok
+  end
+
+  defp maybe_release_transport(provider, opts) do
+    OptimalSystemAgent.Providers.Transport.release(provider, opts)
+  rescue
+    _ -> :ok
+  catch
+    _, _ -> :ok
+  end
+
   defp partial_text(session_id) do
     case :ets.lookup(:osa_stream_partial, session_id) do
       [{^session_id, acc}] when is_list(acc) ->
