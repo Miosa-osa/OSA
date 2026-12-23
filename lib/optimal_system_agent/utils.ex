@@ -210,7 +210,7 @@ defmodule OptimalSystemAgent.Utils.Tokens do
     with true <- Code.ensure_loaded?(OptimalSystemAgent.NIF),
          true <- function_exported?(OptimalSystemAgent.NIF, :count_tokens, 1) do
       try do
-        case OptimalSystemAgent.NIF.count_tokens(text) do
+        case apply(OptimalSystemAgent.NIF, :count_tokens, [text]) do
           n when is_integer(n) and n >= 0 -> n
           _ -> nil
         end

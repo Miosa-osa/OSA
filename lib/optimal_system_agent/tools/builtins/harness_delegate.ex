@@ -13,7 +13,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.HarnessDelegate do
 
   use OptimalSystemAgent.Tools.Behaviour
 
-  alias OptimalSystemAgent.Harness.{Protocol, SessionManager, WorktreeManager}
+  alias OptimalSystemAgent.Harness.{SessionManager, WorktreeManager}
   alias OptimalSystemAgent.Tools.UseContext
 
   @harnesses ["claude", "codex", "opencode"]
@@ -63,7 +63,8 @@ defmodule OptimalSystemAgent.Tools.Builtins.HarnessDelegate do
         },
         "worktree" => %{
           "type" => "boolean",
-          "description" => "Create an isolated git worktree (default true). Set false to run in place."
+          "description" =>
+            "Create an isolated git worktree (default true). Set false to run in place."
         },
         "model" => %{
           "type" => "string",
@@ -122,7 +123,8 @@ defmodule OptimalSystemAgent.Tools.Builtins.HarnessDelegate do
       input["cwd"] != nil and not is_binary(input["cwd"]) ->
         {:error, "cwd must be a string", -32_602}
 
-      input["timeout_s"] != nil and not (is_integer(input["timeout_s"]) and input["timeout_s"] in 1..3600) ->
+      input["timeout_s"] != nil and
+          not (is_integer(input["timeout_s"]) and input["timeout_s"] in 1..3600) ->
         {:error, "timeout_s must be between 1 and 3600", -32_602}
 
       input["chat_id"] != nil and not is_binary(input["chat_id"]) ->
@@ -143,6 +145,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.HarnessDelegate do
   @impl true
   def execute(input, %UseContext{} = ctx), do: run(input, ctx)
 
+  @impl true
   def execute(input) do
     OptimalSystemAgent.Tools.LegacyAdapter.execute(__MODULE__, input, UseContext.empty())
   end
@@ -248,7 +251,14 @@ defmodule OptimalSystemAgent.Tools.Builtins.HarnessDelegate do
       {:ok, session} ->
         if auto_approve do
           for approval_id <- session["pendingApprovals"] || [] do
-            _ = SessionManager.respond(manager, chat_id, approval_id, "approve", "auto-approved by harness_delegate")
+            _ =
+              SessionManager.respond(
+                manager,
+                chat_id,
+                approval_id,
+                "approve",
+                "auto-approved by harness_delegate"
+              )
           end
         end
 
@@ -297,7 +307,13 @@ defmodule OptimalSystemAgent.Tools.Builtins.HarnessDelegate do
     errors = items |> Enum.filter(&(&1["kind"] == "error")) |> Enum.map(& &1["text"])
 
     status = (last_turn && last_turn["status"]) || "completed"
-    summary = %{tool_calls: tool_calls, errors: errors, turn_error: last_turn && last_turn["error"]}
+
+    summary = %{
+      tool_calls: tool_calls,
+      errors: errors,
+      turn_error: last_turn && last_turn["error"]
+    }
+
     {status, answer, summary}
   end
 

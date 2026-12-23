@@ -1562,7 +1562,7 @@ defmodule OptimalSystemAgent.Providers.Registry do
   # Build retry options for Resilience.with_retry: logs, emits a TUI-facing
   # `:provider_retry` system event, and (optionally) forwards to a stream
   # callback so a live stream can surface "retrying (n/max)…".
-  defp retry_opts(provider, extra_on_retry \\ nil, request_opts \\ []) do
+  defp retry_opts(provider, extra_on_retry, request_opts) do
     on_retry = fn info ->
       Logger.warning(
         "[resilience] #{provider} retry #{info.next_attempt}/#{info.max_attempts} " <>

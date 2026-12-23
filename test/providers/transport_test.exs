@@ -136,7 +136,9 @@ defmodule OptimalSystemAgent.Providers.TransportTest do
       opts = [base_url: "https://api.openai.com/v1"]
       key = Transport.plan(:openai_responses, opts).reuse_key
 
-      :ets.new(:osa_provider_transport, [:named_table, :public, :set])
+      if :ets.whereis(:osa_provider_transport) == :undefined do
+        :ets.new(:osa_provider_transport, [:named_table, :public, :set])
+      end
 
       :ets.insert(
         :osa_provider_transport,

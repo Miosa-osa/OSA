@@ -1894,7 +1894,7 @@ defmodule OptimalSystemAgent.Providers.Ollama do
   #
   # Override with OLLAMA_TIMEOUT_MS (falls back to the default if unparseable).
   @default_receive_timeout_ms 300_000
-  defp receive_timeout_ms(opts \\ []) do
+  defp receive_timeout_ms(opts) do
     # An explicit per-request timeout (interactive/fast turns pass 60 s from
     # LLMClient) wins over the env/default.
     case Keyword.get(opts, :receive_timeout) do

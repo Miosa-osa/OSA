@@ -21,6 +21,12 @@
       "accuracy_pct": 100.0,
       "p50_ms": 0.04
     },
+    "cua_features": {
+      "passed": 24,
+      "total": 24,
+      "accuracy_pct": 100.0,
+      "p50_ms": 0.16
+    },
     "macos_exec": {
       "passed": 4,
       "total": 4,

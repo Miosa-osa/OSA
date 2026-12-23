@@ -10,8 +10,6 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Prompt do
 
   @spec render(keyword()) :: String.t()
   def render(_opts \\ []) do
-    actions = Constants.valid_actions() |> Enum.map(&to_string/1) |> Enum.join(", ")
-
     """
     Control the desktop: semantic accessibility first, visual coordinates as fallback.
     Accessibility snapshots are structured text, so they work even when the model cannot receive images.
