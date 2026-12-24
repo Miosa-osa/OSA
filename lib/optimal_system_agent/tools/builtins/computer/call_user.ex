@@ -16,7 +16,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.Computer.CallUser do
   alias OptimalSystemAgent.Tools.UseContext
 
   @impl true
-  def name, do: "computer.call_user"
+  def name, do: "computer_call_user"
 
   @impl true
   def search_hint, do: "ask the user a specific question when the desktop task is blocked"
@@ -59,7 +59,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.Computer.CallUser do
   def available?, do: Helpers.enabled?()
 
   @impl true
-  def should_defer?, do: false
+  def should_defer?, do: true
 
   @impl true
   def concurrency_safe?(_input, _ctx), do: false

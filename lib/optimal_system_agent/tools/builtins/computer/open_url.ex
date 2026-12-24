@@ -17,7 +17,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.Computer.OpenUrl do
   alias OptimalSystemAgent.Utils.Browser, as: SystemBrowser
 
   @impl true
-  def name, do: "computer.open_url"
+  def name, do: "computer_open_url"
 
   @impl true
   def search_hint, do: "open a URL in the desktop browser"

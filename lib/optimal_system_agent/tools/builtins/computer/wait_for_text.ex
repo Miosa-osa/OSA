@@ -18,7 +18,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.Computer.WaitForText do
   @default_poll_ms 1_000
 
   @impl true
-  def name, do: "computer.wait_for_text"
+  def name, do: "computer_wait_for_text"
 
   @impl true
   def search_hint, do: "wait until text appears on screen (OCR)"

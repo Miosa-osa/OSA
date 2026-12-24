@@ -60,7 +60,7 @@ defmodule OptimalSystemAgent.Agent.Safety.GuardianReviewerTest do
       assert Guardian.review_worthy?("browser", %{"action" => "click"})
       assert Guardian.review_worthy?("shell_execute", %{"command" => "ls"})
       assert Guardian.review_worthy?("file_write", %{"path" => "/tmp/x"})
-      assert Guardian.review_worthy?("computer.execute_javascript", %{"js_source" => "1"})
+      assert Guardian.review_worthy?("computer_execute_javascript", %{"js_source" => "1"})
     end
 
     test "read-only perception and harmless tools are skipped" do
@@ -70,8 +70,8 @@ defmodule OptimalSystemAgent.Agent.Safety.GuardianReviewerTest do
       refute Guardian.review_worthy?("browser", %{"action" => "snapshot"})
       refute Guardian.review_worthy?("browser", %{"action" => "find", "query" => "x"})
       refute Guardian.review_worthy?("file_read", %{"path" => "/tmp/x"})
-      refute Guardian.review_worthy?("computer.plan_actions", %{"goal" => "x"})
-      refute Guardian.review_worthy?("computer.finished", %{"summary" => "done"})
+      refute Guardian.review_worthy?("computer_plan_actions", %{"goal" => "x"})
+      refute Guardian.review_worthy?("computer_finished", %{"summary" => "done"})
     end
   end
 

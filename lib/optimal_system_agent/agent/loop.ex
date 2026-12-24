@@ -2565,6 +2565,7 @@ defmodule OptimalSystemAgent.Agent.Loop do
     # shell commands running with nobody left to notify. Best-effort.
     try do
       OptimalSystemAgent.Shell.BackgroundManager.kill_for_session(sid)
+      OptimalSystemAgent.Tools.Builtins.ExecCommand.Manager.kill_for_session(sid)
     rescue
       _ -> :ok
     catch

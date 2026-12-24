@@ -19,7 +19,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.Computer.ExecuteJavascript do
   @max_js_bytes 16_384
 
   @impl true
-  def name, do: "computer.execute_javascript"
+  def name, do: "computer_execute_javascript"
 
   @impl true
   def search_hint, do: "execute JavaScript in the foreground browser tab"

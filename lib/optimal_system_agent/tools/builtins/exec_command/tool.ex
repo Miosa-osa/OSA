@@ -116,6 +116,13 @@ defmodule OptimalSystemAgent.Tools.Builtins.ExecCommand.Tool do
   end
 
   @impl true
+  # Off unless the operator opts in (`OSA_EXPERIMENTAL_TOOLS=1`). It does not
+  # yet follow `shell_execute` permission rules or sandbox routing.
+  def available? do
+    Application.get_env(:optimal_system_agent, :experimental_tools_enabled, false) === true
+  end
+
+  @impl true
   def should_defer?, do: false
 
   @impl true
@@ -170,6 +177,17 @@ defmodule OptimalSystemAgent.Tools.Builtins.ExecCommand.Tool do
   def check_permissions(%{"action" => "start", "command" => command} = input, _ctx)
       when is_binary(command) do
     case DangerousCommands.check_command(command) do
+      {:blocked, reason} ->
+        {:deny, "Blocked: #{reason}. Run it yourself if genuinely intended."}
+
+      :ok ->
+        {:allow, input}
+    end
+  end
+
+  def check_permissions(%{"action" => "write", "chars" => chars} = input, _ctx)
+      when is_binary(chars) do
+    case DangerousCommands.check_command(chars) do
       {:blocked, reason} ->
         {:deny, "Blocked: #{reason}. Run it yourself if genuinely intended."}
 

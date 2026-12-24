@@ -73,16 +73,18 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
   end
 
   @doc """
-  True when this request runs under the interactive/fast profile: the current
-  effort is `:fast` (see `Agent.Effort`), or the caller opted in explicitly via
+  True when the caller opted this request into the interactive/fast profile via
   `:retry_profile => :interactive`, `:interactive? => true`, or `:effort => :fast`.
+
+  The ambient `Agent.Effort` is deliberately not consulted: it drops to `:fast`
+  for every tool-loop continuation, and a 60 s idle limit there kills local
+  models that are still reading a large tool result.
   """
   @spec interactive_request?(keyword()) :: boolean()
   def interactive_request?(opts) when is_list(opts) do
     Keyword.get(opts, :retry_profile) == :interactive or
       Keyword.get(opts, :interactive?, false) == true or
-      Keyword.get(opts, :effort) in [:fast, "fast"] or
-      OptimalSystemAgent.Agent.Effort.fast_mode?()
+      Keyword.get(opts, :effort) in [:fast, "fast"]
   end
 
   def interactive_request?(_), do: false

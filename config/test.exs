@@ -276,3 +276,8 @@ config :optimal_system_agent, :daemon_memory_check_ms, nil
 # that exercises the guard itself overrides this back to the production
 # default locally.
 config :optimal_system_agent, :prefetch_settle_seconds, 0
+
+# The opt-in tools (`script`, `exec_command`, `harness_delegate`) are registered
+# here so their own suites can reach them. The shipped default is off, which
+# `v1_0_213_safety_test.exs` pins.
+config :optimal_system_agent, :experimental_tools_enabled, true

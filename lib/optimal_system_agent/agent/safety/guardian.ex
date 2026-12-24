@@ -294,7 +294,7 @@ defmodule OptimalSystemAgent.Agent.Safety.Guardian do
     shell_execute shell run_command bash code_sandbox repl
     file_write file_edit multi_file_edit structural_edit file_create
     file_delete file_move git download browser
-    computer.execute_javascript computer.open_url use_tool
+    computer_execute_javascript computer.open_url use_tool
   )
 
   @computer_read_only_actions ~w(

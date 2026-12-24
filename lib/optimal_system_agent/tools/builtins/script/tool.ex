@@ -56,6 +56,14 @@ defmodule OptimalSystemAgent.Tools.Builtins.Script.Tool do
   end
 
   @impl true
+  # Off unless the operator opts in (`OSA_EXPERIMENTAL_TOOLS=1`). Tools
+  # called from inside a script do not each pass the approval gate yet.
+  def available? do
+    Application.get_env(:optimal_system_agent, :experimental_tools_enabled, false) === true and
+      is_binary(System.find_executable("node"))
+  end
+
+  @impl true
   def should_defer?, do: false
 
   @impl true

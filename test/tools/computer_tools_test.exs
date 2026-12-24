@@ -32,7 +32,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerToolsTest do
     :ok
   end
 
-  describe "computer.plan_actions" do
+  describe "computer_plan_actions" do
     test "returns an ordered action skeleton" do
       assert {:ok, result} =
                PlanActions.execute(%{"goal" => "Open settings and toggle dark mode"})
@@ -60,7 +60,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerToolsTest do
     end
   end
 
-  describe "computer.finished" do
+  describe "computer_finished" do
     setup do
       Process.delete(:osa_halt)
       Process.delete(:osa_tool_metadata)
@@ -118,7 +118,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerToolsTest do
     end
   end
 
-  describe "computer.call_user" do
+  describe "computer_call_user" do
     test "validates the question and options" do
       assert {:error, msg, _} = CallUser.validate_input(%{"question" => ""}, %UseContext{})
       assert msg =~ "non-empty"
@@ -142,7 +142,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerToolsTest do
     end
   end
 
-  describe "computer.open_url" do
+  describe "computer_open_url" do
     setup do
       prev = Application.get_env(:optimal_system_agent, :computer_open_url)
 
@@ -184,7 +184,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerToolsTest do
     end
   end
 
-  describe "computer.get_url" do
+  describe "computer_get_url" do
     test "extracts URL from an address bar element" do
       elements = [
         %{role: "button", name: "Back", value: ""},
@@ -214,7 +214,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerToolsTest do
     end
   end
 
-  describe "computer.execute_javascript" do
+  describe "computer_execute_javascript" do
     setup do
       prev = Application.get_env(:optimal_system_agent, :computer_js_executor)
 
@@ -258,7 +258,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerToolsTest do
     end
   end
 
-  describe "computer.read_text" do
+  describe "computer_read_text" do
     setup do
       prev = Application.get_env(:optimal_system_agent, :computer_ocr)
 
@@ -323,7 +323,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerToolsTest do
     end
   end
 
-  describe "computer.wait_for_text" do
+  describe "computer_wait_for_text" do
     setup do
       prev = Application.get_env(:optimal_system_agent, :computer_ocr)
 
@@ -396,19 +396,19 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerToolsTest do
 
   describe "registry wiring" do
     test "the computer.* tools are registered under their dotted names" do
-      assert Registry.module_for("computer.plan_actions") == PlanActions
-      assert Registry.module_for("computer.finished") == Finished
-      assert Registry.module_for("computer.call_user") == CallUser
-      assert Registry.module_for("computer.open_url") == OpenUrl
-      assert Registry.module_for("computer.get_url") == GetUrl
-      assert Registry.module_for("computer.execute_javascript") == ExecuteJavascript
-      assert Registry.module_for("computer.read_text") == ReadText
-      assert Registry.module_for("computer.wait_for_text") == WaitForText
+      assert Registry.module_for("computer_plan_actions") == PlanActions
+      assert Registry.module_for("computer_finished") == Finished
+      assert Registry.module_for("computer_call_user") == CallUser
+      assert Registry.module_for("computer_open_url") == OpenUrl
+      assert Registry.module_for("computer_get_url") == GetUrl
+      assert Registry.module_for("computer_execute_javascript") == ExecuteJavascript
+      assert Registry.module_for("computer_read_text") == ReadText
+      assert Registry.module_for("computer_wait_for_text") == WaitForText
     end
 
     test "registry execute runs plan_actions through the structured pipeline" do
       assert {:ok, %{actions: actions}} =
-               Registry.execute("computer.plan_actions", %{"goal" => "Open the browser"})
+               Registry.execute("computer_plan_actions", %{"goal" => "Open the browser"})
 
       assert is_list(actions)
       assert length(actions) == 4

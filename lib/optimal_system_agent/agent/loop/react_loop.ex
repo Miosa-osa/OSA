@@ -332,9 +332,11 @@ defmodule OptimalSystemAgent.Agent.Loop.ReactLoop do
         {halt_response(kind, payload), state}
 
       nil ->
-        case OptimalSystemAgent.Agent.ReflexFastPath.intercept(state) do
-          {:handled, decision} -> handle_reflex(decision, state)
-          :passthrough -> run_loop(state)
+        with true <- reflex_enabled?(state),
+             {:handled, decision} <- OptimalSystemAgent.Agent.ReflexFastPath.intercept(state) do
+          handle_reflex(decision, state)
+        else
+          _ -> run_loop(state)
         end
     end
   end
@@ -344,6 +346,18 @@ defmodule OptimalSystemAgent.Agent.Loop.ReactLoop do
       {kind, payload} -> {halt_response(kind, payload), state}
       nil -> run_loop(state)
     end
+  end
+
+  # Off by default. The reflex turns short phrases into desktop input without
+  # asking the model, and phrases like "undo that", "copy that" or "press enter"
+  # are ordinary coding messages: the keys would land in the user's terminal.
+  # It also never applies to subagents, whose "user message" is model-written.
+  @doc false
+  def reflex_enabled?(state) do
+    Application.get_env(:optimal_system_agent, :reflex_fast_path_enabled, false) === true and
+      Application.get_env(:optimal_system_agent, :computer_use_enabled) === true and
+      Map.get(state, :permission_tier) != :subagent and
+      Map.get(state, :channel) in [:cli, :http, :tui, nil]
   end
 
   # Tier-0 reflex handled the utterance without the LLM. Execute the mapped
@@ -359,8 +373,14 @@ defmodule OptimalSystemAgent.Agent.Loop.ReactLoop do
   defp handle_reflex(decision, state) do
     sid = Map.get(state, :session_id)
 
-    with true <- Application.get_env(:optimal_system_agent, :computer_use_enabled) === true,
-         %{} = call <- OptimalSystemAgent.Agent.ReflexFastPath.to_computer_use_call(decision),
+    # Same approval gate as a model-issued call: plan mode, tiers, deny rules.
+    # Anything short of an outright allow goes to the model, which can ask.
+    with %{} = call <- OptimalSystemAgent.Agent.ReflexFastPath.to_computer_use_call(decision),
+         :allow <-
+           ToolExecutor.approve_tool_call(
+             %{id: "reflex", name: "computer_use", arguments: call},
+             state
+           ),
          args = Map.put(call, "__session_id__", sid),
          {:ok, _} <- OptimalSystemAgent.Tools.Registry.execute("computer_use", args) do
       {OptimalSystemAgent.Agent.ReflexFastPath.fast_response(decision), state}
@@ -369,7 +389,7 @@ defmodule OptimalSystemAgent.Agent.Loop.ReactLoop do
     end
   end
 
-  # A tool (e.g. computer.finished) declared the task complete. The signal may
+  # A tool (e.g. computer_finished) declared the task complete. The signal may
   # sit in this process's dictionary or in the cross-process ETS table when the
   # tool ran inside a ToolOrchestrator task.
   defp take_halt(state) do
@@ -811,18 +831,17 @@ defmodule OptimalSystemAgent.Agent.Loop.ReactLoop do
     context = FastPath.inject_context(context, FastPath.await_prefetch(fast_prefetch_task))
 
     # Consume prefetched memory. The prefetch starts before context build, so a
-    # fast memory search is already done by the time we get here; waiting the
-    # old 2 s for a slow one delayed first token on every turn. Wait 250 ms,
-    # then move on without memory rather than running a second synchronous
-    # search on the critical path.
+    # fast memory search is already done by the time we get here and costs no
+    # wait. A slow one gets 2 s: answering without the user's memory is worse
+    # than a late first token.
     context =
       if memory_task do
-        case Task.yield(memory_task, 250) || Task.shutdown(memory_task, :brutal_kill) do
+        case Task.yield(memory_task, 2_000) || Task.shutdown(memory_task, :brutal_kill) do
           {:ok, memories} when is_list(memories) and memories != [] ->
             inject_prefetched_memory(context, memories)
 
           _ ->
-            Logger.debug("[loop] memory prefetch missed the 250ms budget; continuing without it")
+            Logger.warning("[loop] memory prefetch missed its 2s budget; continuing without it")
             context
         end
       else

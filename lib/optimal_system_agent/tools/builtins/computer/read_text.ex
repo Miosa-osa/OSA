@@ -18,7 +18,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.Computer.ReadText do
   alias OptimalSystemAgent.Tools.UseContext
 
   @impl true
-  def name, do: "computer.read_text"
+  def name, do: "computer_read_text"
 
   @impl true
   def search_hint, do: "OCR a screen region and return the text"

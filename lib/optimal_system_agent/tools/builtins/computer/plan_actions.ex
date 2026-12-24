@@ -18,7 +18,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.Computer.PlanActions do
   @default_steps 10
 
   @impl true
-  def name, do: "computer.plan_actions"
+  def name, do: "computer_plan_actions"
 
   @impl true
   def search_hint, do: "plan a desktop automation goal as ordered steps"

@@ -2,7 +2,7 @@ defmodule OptimalSystemAgent.Agent.FinishGate do
   @moduledoc """
   Cheap deterministic checks run before a task claims completion.
 
-  A completion claim ("done", `computer.finished`, final answer) is only
+  A completion claim ("done", `computer_finished`, final answer) is only
   `verified` when every applicable check passes:
 
     1. **Checklist** — every session checklist item is done. Pending /

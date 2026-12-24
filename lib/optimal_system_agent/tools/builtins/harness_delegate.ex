@@ -70,11 +70,6 @@ defmodule OptimalSystemAgent.Tools.Builtins.HarnessDelegate do
           "type" => "string",
           "description" => "Optional model override for the harness."
         },
-        "auto_approve" => %{
-          "type" => "boolean",
-          "description" =>
-            "Approve the harness's tool permission requests automatically (default false: deny in headless mode)."
-        },
         "timeout_s" => %{
           "type" => "integer",
           "description" => "Wall-clock limit in seconds (default #{@default_timeout_s})."
@@ -86,6 +81,13 @@ defmodule OptimalSystemAgent.Tools.Builtins.HarnessDelegate do
       },
       "required" => ["harness", "task"]
     }
+  end
+
+  @impl true
+  # Off unless the operator opts in (`OSA_EXPERIMENTAL_TOOLS=1`). It starts
+  # another agent that inherits this process's environment.
+  def available? do
+    Application.get_env(:optimal_system_agent, :experimental_tools_enabled, false) === true
   end
 
   @impl true
@@ -159,7 +161,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.HarnessDelegate do
          {:ok, chat_id} <- chat_id(input, harness),
          :ok <- ensure_session(chat_id, harness, cwd, repo_dir, branch, input),
          :ok <- start_turn(chat_id, task, input) do
-      case await_turn(chat_id, timeout_ms, input["auto_approve"] == true) do
+      case await_turn(chat_id, timeout_ms, auto_approve?()) do
         {:ok, status, answer, summary} ->
           {:ok, format_result(harness, branch, cwd, status, answer, summary, worktree_info)}
 
@@ -221,8 +223,8 @@ defmodule OptimalSystemAgent.Tools.Builtins.HarnessDelegate do
           workspace_path: repo_dir,
           branch: branch,
           model: input["model"],
-          auto_reject_approvals: input["auto_approve"] != true,
-          settings: input["settings"] || %{}
+          auto_reject_approvals: not auto_approve?(),
+          settings: operator_settings()
         ]
 
         case SessionManager.start_session(manager, chat_id, opts) do
@@ -231,6 +233,15 @@ defmodule OptimalSystemAgent.Tools.Builtins.HarnessDelegate do
         end
     end
   end
+
+  # Both come from the operator's config only. They decide how much the child
+  # harness may do unasked (`autonomy: "high"` is full disk access), so a value
+  # supplied by the model in the tool call is ignored.
+  defp auto_approve?,
+    do: Application.get_env(:optimal_system_agent, :harness_auto_approve, false) === true
+
+  defp operator_settings,
+    do: Application.get_env(:optimal_system_agent, :harness_settings, %{})
 
   defp start_turn(chat_id, task, input) do
     case SessionManager.prompt(chat_id, task, model: input["model"]) do

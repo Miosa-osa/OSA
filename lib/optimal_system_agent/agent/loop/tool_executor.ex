@@ -24,9 +24,7 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
   alias OptimalSystemAgent.Permissions
   alias OptimalSystemAgent.Permissions.AskFlow
   alias OptimalSystemAgent.Permissions.AutoClassifier
-  alias OptimalSystemAgent.Tools.LegacyAdapter
   alias OptimalSystemAgent.Tools.Registry, as: Tools
-  alias OptimalSystemAgent.Tools.UseContext
   alias OptimalSystemAgent.Events.Bus
   alias OptimalSystemAgent.Observability
   alias OptimalSystemAgent.Utils.Text
@@ -388,6 +386,8 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
   #   4. saved-rule check + interactive ask (maybe_ask/2)
   @doc false
   def approve_tool_call(tool_call, state) do
+    tool_call = canonical_call(tool_call)
+
     circuit_breaker =
       OptimalSystemAgent.Agent.Safety.DangerousCommands.classify(tool_call)
 
@@ -756,38 +756,41 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
     _ -> :ok
   end
 
-  # Is this call read-only? The name list covers tools whose read-only-ness is
-  # a property of the tool itself. Structured tools whose answer depends on the
-  # call's input (computer_use screenshot vs click, claims_board list, ...)
-  # declare it on their `read_only?/2` callback; consulting it here keeps
-  # perception calls (a screenshot, an AX tree read) from parking on an
-  # approval prompt while every mutating action still reaches the gate.
-  defp read_only_call?(tool_call, state) do
-    permission_tier_allows?(:read_only, tool_call.name) or
-      structured_read_only?(tool_call, state)
-  end
+  # The registry runs a tool under its aliases too (`patch` for `apply_patch`,
+  # `write_file` for `file_write`), but every rule below matches on the real
+  # name. Resolve it first, or an alias walks past them all.
+  defp canonical_call(%{name: name} = tool_call) when is_binary(name) do
+    case Tools.module_for_alias(name) do
+      nil ->
+        tool_call
 
-  defp structured_read_only?(tool_call, state) do
-    args = Map.get(tool_call, :arguments) || %{}
-
-    ctx = %UseContext{
-      session_id: Map.get(state, :session_id),
-      tool_use_id: Map.get(tool_call, :id),
-      permission_mode: Map.get(state, :permission_mode)
-    }
-
-    with mod when is_atom(mod) and not is_nil(mod) <- Tools.module_for(tool_call.name),
-         true <- Code.ensure_loaded?(mod) do
-      LegacyAdapter.read_only?(mod, args, ctx)
-    else
-      _ -> false
+      mod ->
+        if Tools.module_for(name) == mod, do: %{tool_call | name: mod.name()}, else: tool_call
     end
-  rescue
-    _ -> false
   end
+
+  defp canonical_call(tool_call), do: tool_call
+
+  # Calls that skip the approval prompt because they only observe. The name list
+  # covers tools that are read-only by nature. `computer_use` is the one tool
+  # whose answer depends on its input, so its perception actions are listed here
+  # explicitly. This deliberately does NOT consult each tool's own `read_only?/2`:
+  # that callback drives scheduling and UI, and tools answer it loosely
+  # (`monitor` runs a shell command, `git diff --output=` writes a file).
+  # `clipboard_get` is left out because a clipboard often holds a password.
+  @perception_actions ~w(screenshot get_tree snapshot list_apps list_windows
+                         list_surfaces list_tabs cursor cursor_position wait
+                         wait_for settle find zoom)
+
+  defp read_only_call?(%{name: "computer_use"} = tool_call) do
+    args = Map.get(tool_call, :arguments) || %{}
+    is_map(args) and args["action"] in @perception_actions
+  end
+
+  defp read_only_call?(tool_call), do: permission_tier_allows?(:read_only, tool_call.name)
 
   defp maybe_ask(tool_call, state) do
-    if read_only_call?(tool_call, state) do
+    if read_only_call?(tool_call) do
       :allow
     else
       args = Map.get(tool_call, :arguments) || %{}
@@ -2266,7 +2269,7 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
       {:error, {:fatal, reason}} ->
         ToolError.fatal!(to_text(reason))
 
-      # Task-completion halt contract (computer.finished / call_user variants):
+      # Task-completion halt contract (computer_finished / call_user variants):
       # keep the signal for the loop process and hand the model a clean summary.
       {:halt, kind, payload} when is_atom(kind) ->
         session_id = Map.get(enriched_args, "__session_id__")

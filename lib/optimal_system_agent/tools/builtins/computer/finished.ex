@@ -19,7 +19,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.Computer.Finished do
   alias OptimalSystemAgent.Tools.UseContext
 
   @impl true
-  def name, do: "computer.finished"
+  def name, do: "computer_finished"
 
   @impl true
   def search_hint, do: "signal that the desktop task is complete and end the loop"
@@ -61,7 +61,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.Computer.Finished do
   def available?, do: Helpers.enabled?()
 
   @impl true
-  def should_defer?, do: false
+  def should_defer?, do: true
 
   @impl true
   def concurrency_safe?(_input, _ctx), do: false
@@ -181,7 +181,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.Computer.Finished do
       OptimalSystemAgent.Events.Bus.emit(
         :system_event,
         %{event: :task_finished, session_id: session_id, summary: payload.summary},
-        source: "computer.finished",
+        source: "computer_finished",
         session_id: session_id
       )
     rescue

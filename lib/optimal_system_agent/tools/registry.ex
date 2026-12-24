@@ -1222,18 +1222,19 @@ defmodule OptimalSystemAgent.Tools.Registry do
       "find_skill" => OptimalSystemAgent.Tools.Builtins.FindSkill,
       "computer_use" => OptimalSystemAgent.Tools.Builtins.ComputerUse,
 
-      # ── Standalone computer.* CUA tools (Optimal CUA parity) ───────────
-      # Discovered when computer use is enabled; control-flow helpers stay
-      # loaded, specialist ones are deferred.
-      "computer.plan_actions" => OptimalSystemAgent.Tools.Builtins.Computer.PlanActions,
-      "computer.finished" => OptimalSystemAgent.Tools.Builtins.Computer.Finished,
-      "computer.call_user" => OptimalSystemAgent.Tools.Builtins.Computer.CallUser,
-      "computer.open_url" => OptimalSystemAgent.Tools.Builtins.Computer.OpenUrl,
-      "computer.get_url" => OptimalSystemAgent.Tools.Builtins.Computer.GetUrl,
-      "computer.execute_javascript" =>
+      # ── Standalone computer_* CUA tools (Optimal CUA parity) ───────────
+      # Discovered when computer use is enabled; all are deferred so ordinary
+      # coding turns do not carry them. Underscores, not dots: Anthropic and
+      # OpenAI reject a request whose tool names leave `[a-zA-Z0-9_-]`.
+      "computer_plan_actions" => OptimalSystemAgent.Tools.Builtins.Computer.PlanActions,
+      "computer_finished" => OptimalSystemAgent.Tools.Builtins.Computer.Finished,
+      "computer_call_user" => OptimalSystemAgent.Tools.Builtins.Computer.CallUser,
+      "computer_open_url" => OptimalSystemAgent.Tools.Builtins.Computer.OpenUrl,
+      "computer_get_url" => OptimalSystemAgent.Tools.Builtins.Computer.GetUrl,
+      "computer_execute_javascript" =>
         OptimalSystemAgent.Tools.Builtins.Computer.ExecuteJavascript,
-      "computer.read_text" => OptimalSystemAgent.Tools.Builtins.Computer.ReadText,
-      "computer.wait_for_text" => OptimalSystemAgent.Tools.Builtins.Computer.WaitForText,
+      "computer_read_text" => OptimalSystemAgent.Tools.Builtins.Computer.ReadText,
+      "computer_wait_for_text" => OptimalSystemAgent.Tools.Builtins.Computer.WaitForText,
       "verify_loop" => OptimalSystemAgent.Verification.Tools.VerifyLoop,
       "spawn_conversation" => OptimalSystemAgent.Conversations.Tools.SpawnConversation,
       "start_speculative" => OptimalSystemAgent.Speculative.Tools.StartSpeculative,

@@ -190,7 +190,7 @@ defmodule OptimalSystemAgent.Application do
     # public + set so Loop.cancel/1 and run_loop can read/write concurrently.
     :ets.new(:osa_cancel_flags, [:named_table, :public, :set])
 
-    # Cross-process task-completion halt signals (computer.finished sets one).
+    # Cross-process task-completion halt signals (computer_finished sets one).
     OptimalSystemAgent.Agent.HaltSignal.init_table()
 
     # Live turn snapshots (Agent.Loop `@live_table`). Owned here for exactly the

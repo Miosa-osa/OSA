@@ -3,7 +3,7 @@ defmodule OptimalSystemAgent.Agent.HaltSignal do
   Cross-process completion signal for the agent loop.
 
   Tools run inside short-lived tasks (ToolOrchestrator), so a halt declared by a
-  tool (`computer.finished` returns `{:halt, :finished, payload}` and sets
+  tool (`computer_finished` returns `{:halt, :finished, payload}` and sets
   `:osa_halt` in its own process dictionary) would never reach the loop process.
   This ETS table keyed by session id carries the signal from the tool task to
   `ReactLoop.run/1`, which consumes it once and returns the final response.

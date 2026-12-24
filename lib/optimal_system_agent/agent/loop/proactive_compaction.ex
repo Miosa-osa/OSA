@@ -1777,6 +1777,6 @@ defmodule OptimalSystemAgent.Agent.Loop.ProactiveCompaction do
   end
 
   defp precompute_enabled? do
-    Application.get_env(:optimal_system_agent, :proactive_compaction_precompute, true) == true
+    Application.get_env(:optimal_system_agent, :proactive_compaction_precompute, false) == true
   end
 end

@@ -28,7 +28,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.Computer.GetUrl do
   @url_regex ~r{https?://[^\s"'<>]+}i
 
   @impl true
-  def name, do: "computer.get_url"
+  def name, do: "computer_get_url"
 
   @impl true
   def search_hint, do: "read the URL loaded in the foreground browser"
