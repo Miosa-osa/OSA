@@ -39,6 +39,9 @@ defmodule OptimalSystemAgent.Agent.Loop.CompactionPrecomputeTest do
       end)
     end)
 
+    # Shipped default is off; these cases exercise the opt-in.
+    Application.put_env(:optimal_system_agent, :proactive_compaction_precompute, true)
+
     {:ok, sid: sid}
   end
 
@@ -97,6 +100,11 @@ defmodule OptimalSystemAgent.Agent.Loop.CompactionPrecomputeTest do
 
       refute ProactiveCompaction.should_precompute?(state(80_000), cw)
       assert ProactiveCompaction.should_precompute?(state(84_000), cw)
+    end
+
+    test "is off unless configured" do
+      Application.delete_env(:optimal_system_agent, :proactive_compaction_precompute)
+      refute ProactiveCompaction.should_precompute?(state(130_000), 200_000)
     end
 
     test "can be disabled by config" do

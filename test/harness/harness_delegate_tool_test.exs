@@ -121,7 +121,11 @@ defmodule OptimalSystemAgent.Harness.DelegateToolTest do
     assert WorktreeManager.list(root) == []
   end
 
-  test "auto_approve answers harness approval requests", %{base: base, repo: repo} do
+  test "auto-approve answers harness requests when the operator turns it on",
+       %{base: base, repo: repo} do
+    Application.put_env(:optimal_system_agent, :harness_auto_approve, true)
+    on_exit(fn -> Application.delete_env(:optimal_system_agent, :harness_auto_approve) end)
+
     fake =
       script(base, "approve.sh", """
       #!/bin/sh
@@ -143,7 +147,6 @@ defmodule OptimalSystemAgent.Harness.DelegateToolTest do
                "harness" => "claude",
                "task" => "run it",
                "cwd" => repo,
-               "auto_approve" => true,
                "worktree" => false
              })
 
@@ -151,7 +154,10 @@ defmodule OptimalSystemAgent.Harness.DelegateToolTest do
     assert File.read!(log) =~ "allow"
   end
 
-  test "default headless mode refuses approvals", %{base: base, repo: repo} do
+  test "approvals are refused even when the model asks for auto-approve", %{
+    base: base,
+    repo: repo
+  } do
     fake =
       script(base, "deny.sh", """
       #!/bin/sh
@@ -172,6 +178,8 @@ defmodule OptimalSystemAgent.Harness.DelegateToolTest do
              HarnessDelegate.execute(%{
                "harness" => "claude",
                "task" => "run it",
+               "auto_approve" => true,
+               "settings" => %{"autonomy" => "high"},
                "cwd" => repo,
                "worktree" => false
              })

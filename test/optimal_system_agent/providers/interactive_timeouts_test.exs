@@ -74,11 +74,9 @@ defmodule OptimalSystemAgent.Providers.InteractiveTimeoutsTest do
       end)
     end
 
-    test "fast effort marks the request interactive and sets a 60s receive timeout" do
-      Effort.with_process_override(:fast, fn ->
-        assert LLMClient.interactive_request?([])
-
-        opts = LLMClient.maybe_put_request_profile(temperature: 0.2)
+    test "an explicit fast request is interactive with a 60s receive timeout" do
+      Effort.with_process_override(:medium, fn ->
+        opts = LLMClient.maybe_put_request_profile(temperature: 0.2, effort: :fast)
         assert opts[:retry_profile] == :interactive
         assert opts[:receive_timeout] == 60_000
       end)
@@ -104,9 +102,13 @@ defmodule OptimalSystemAgent.Providers.InteractiveTimeoutsTest do
       end)
     end
 
-    test "idle timeout: fast effort floors the window to 60s" do
+    # Every tool-loop continuation runs at ambient :fast. A local model reading
+    # a large tool result there needs the full window.
+    test "ambient fast effort keeps the patient limits" do
       Effort.with_process_override(:fast, fn ->
-        assert LLMClient.request_idle_timeout_ms([], "some-model") == 60_000
+        refute LLMClient.interactive_request?([])
+        assert LLMClient.maybe_put_request_profile(temperature: 0.2) == [temperature: 0.2]
+        assert LLMClient.request_idle_timeout_ms([], "claude-sonnet-4-6") == 300_000
       end)
     end
   end
