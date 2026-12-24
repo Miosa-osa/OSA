@@ -45,10 +45,91 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Adapters.MacOS do
   end
 
   @doc """
-  Generate a screenshot command. Returns {:ok, path} on success, {:error, reason} on failure.
+  Capture a screenshot. Prefers the one-shot ScreenCaptureKit path in
+  `osa-screen-capture-darwin` (JPEG q0.80, 1440 longest side, sha256 stamp,
+  128×128 tone map, no `screencapture`/`sips`); falls back to `screencapture`.
+  Returns `{:ok, path}` for callers of the legacy adapter contract.
   """
   @spec screenshot(map()) :: {:ok, String.t()} | {:error, String.t()}
   def screenshot(opts \\ %{}) do
+    case capture(opts) do
+      {:ok, %{path: path}} -> {:ok, path}
+      {:error, _} -> screenshot_legacy(opts)
+    end
+  end
+
+  @doc """
+  Rich one-shot capture via `osa-screen-capture-darwin --capture`.
+
+  Returns `{:ok, %{path, media_type, width, height, logical_x, logical_y,
+  logical_width, logical_height, scale, stamp, tone, tone_width, tone_height,
+  coord_scale_x, coord_scale_y, bytes}}` or `{:error, reason}`.
+  """
+  @spec capture(map()) :: {:ok, map()} | {:error, String.t()}
+  def capture(opts \\ %{}) do
+    with {:ok, helper} <- screen_capture_helper() do
+      dir = screenshots_dir()
+      File.mkdir_p!(dir)
+      path = Path.join(dir, "screenshot_#{System.system_time(:millisecond)}.jpg")
+
+      args =
+        ["--capture", "--output", path, "--json"] ++
+          case opts["region"] do
+            %{"x" => x, "y" => y, "width" => w, "height" => h} ->
+              ["--region", "#{x},#{y},#{w},#{h}"]
+
+            _ ->
+              []
+          end ++
+          if(is_integer(opts["display"]), do: ["--display", to_string(opts["display"])], else: []) ++
+          if(is_integer(opts["longest"]), do: ["--longest", to_string(opts["longest"])], else: [])
+
+      with {:ok, decoded} <- run_json_helper(helper, args, "ScreenShare capture"),
+           true <- decoded["ok"] == true do
+        iw = decoded["image_width"]
+        ih = decoded["image_height"]
+        lw = decoded["logical_width"]
+        lh = decoded["logical_height"]
+
+        tone =
+          case decoded["tone"] do
+            t when is_binary(t) ->
+              case Base.decode64(t) do
+                {:ok, bin} -> bin
+                _ -> nil
+              end
+
+            _ ->
+              nil
+          end
+
+        {:ok,
+         %{
+           path: decoded["path"] || path,
+           media_type: decoded["media_type"] || "image/jpeg",
+           width: iw,
+           height: ih,
+           logical_x: decoded["logical_x"] || 0,
+           logical_y: decoded["logical_y"] || 0,
+           logical_width: lw || iw,
+           logical_height: lh || ih,
+           scale: decoded["scale_factor"] || 1.0,
+           stamp: decoded["stamp"],
+           tone: tone,
+           tone_width: decoded["tone_width"] || 128,
+           tone_height: decoded["tone_height"] || 128,
+           coord_scale_x: if(is_number(iw) and iw > 0, do: (lw || iw) / iw, else: 1.0),
+           coord_scale_y: if(is_number(ih) and ih > 0, do: (lh || ih) / ih, else: 1.0),
+           bytes: decoded["bytes"]
+         }}
+      else
+        false -> {:error, "ScreenShare capture returned ok=false"}
+        {:error, _} = err -> err
+      end
+    end
+  end
+
+  defp screenshot_legacy(opts) do
     dir = screenshots_dir()
     File.mkdir_p!(dir)
 
@@ -87,6 +168,70 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Adapters.MacOS do
       {:error, "Screenshot failed: #{inspect(e)}"}
   end
 
+  @doc """
+  Logical bounds and backing scale of the main display, via AppKit (JXA).
+
+  `screencapture` returns device pixels (2x on Retina) while AX frames and
+  CGEvent input use logical points. The server uses this to resize screenshots
+  to point dimensions and map model coordinates back to points.
+  """
+  @spec screen_info() ::
+          {:ok, %{width: integer(), height: integer(), scale: number()}} | {:error, String.t()}
+  def screen_info do
+    with {:ok, helper} <- accessibility_helper(),
+         {:ok, %{"width" => w, "height" => h} = decoded} <-
+           run_json_helper(helper, ["screen"], "Screen info"),
+         true <- is_number(w) and is_number(h) and w > 0 and h > 0 do
+      scale =
+        case decoded["scale"] do
+          s when is_number(s) and s > 0 -> s * 1.0
+          _ -> 1.0
+        end
+
+      {:ok,
+       %{
+         width: round(w),
+         height: round(h),
+         scale: scale,
+         x: decoded["x"] || 0,
+         y: decoded["y"] || 0
+       }}
+    else
+      _ -> screen_info_jxa()
+    end
+  end
+
+  defp screen_info_jxa do
+    script =
+      ~s|ObjC.import("AppKit"); var s=$.NSScreen.mainScreen; JSON.stringify({width:s.frame.size.width,height:s.frame.size.height,scale:s.backingScaleFactor})|
+
+    case BoundedCmd.run("osascript", ["-l", "JavaScript", "-e", script],
+           label: "screen info",
+           target: "the macOS window server"
+         ) do
+      {:ok, output, 0} ->
+        with {:ok, %{"width" => w, "height" => h} = decoded} <-
+               Jason.decode(String.trim(output)),
+             true <- is_number(w) and is_number(h) and w > 0 and h > 0 do
+          scale =
+            case decoded["scale"] do
+              s when is_number(s) and s > 0 -> s
+              _ -> 1.0
+            end
+
+          {:ok, %{width: round(w), height: round(h), scale: scale}}
+        else
+          _ -> {:error, "Could not parse screen info: #{String.trim(output)}"}
+        end
+
+      {:ok, output, code} ->
+        {:error, "Screen info failed (exit #{code}): #{String.trim(output)}"}
+
+      {:timeout, why} ->
+        {:error, why}
+    end
+  end
+
   # ── Behaviour Callbacks ──────────────────────────────────────────────
 
   def available? do
@@ -111,15 +256,21 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Adapters.MacOS do
     do: native_click(x, y, "left", 2, "Double click", ["dc:#{x},#{y}"])
 
   def move_mouse(x, y) do
-    native_pointer(
+    native_input(
       ["--event", "move", "--x", to_string(x), "--y", to_string(y)],
       "Move mouse",
-      ["m:#{x},#{y}"]
+      fn ->
+        native_pointer(
+          ["--event", "move", "--x", to_string(x), "--y", to_string(y)],
+          "Move mouse",
+          ["m:#{x},#{y}"]
+        )
+      end
     )
   end
 
   def drag(from_x, from_y, to_x, to_y) do
-    native_pointer(
+    native_input(
       [
         "--event",
         "drag",
@@ -133,20 +284,168 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Adapters.MacOS do
         to_string(to_y)
       ],
       "Drag",
-      ["dd:#{from_x},#{from_y}", "du:#{to_x},#{to_y}"]
+      fn ->
+        native_pointer(
+          [
+            "--event",
+            "drag",
+            "--x",
+            to_string(from_x),
+            "--y",
+            to_string(from_y),
+            "--target-x",
+            to_string(to_x),
+            "--target-y",
+            to_string(to_y)
+          ],
+          "Drag",
+          ["dd:#{from_x},#{from_y}", "du:#{to_x},#{to_y}"]
+        )
+      end
     )
   end
 
+  @doc """
+  Type Unicode text through `CGEventKeyboardSetUnicodeString` (no clipboard, no
+  per-character AppleScript). Falls back to System Events if the helper is absent.
+  """
   def type_text(text) do
-    osascript(
-      ~s(tell application "System Events" to keystroke "#{sanitize_for_applescript(text)}"),
-      "Type"
-    )
+    case native_input_result(["--event", "type", "--text", text], "Type") do
+      {:ok, _} ->
+        :ok
+
+      {:error, _} = err ->
+        if helper_available?() do
+          err
+        else
+          osascript(
+            ~s(tell application "System Events" to keystroke "#{sanitize_for_applescript(text)}"),
+            "Type"
+          )
+        end
+    end
   end
 
+  @doc """
+  Press a key combo via the helper's private CGEventSource hotkey path.
+  Falls back to System Events if the helper is absent.
+  """
   def key_press(combo) do
-    {mods, key} = parse_key_combo(combo)
-    osascript(key_press_script(mods, key), "Key press")
+    case native_input_result(["--event", "hotkey", "--keys", combo], "Key press") do
+      {:ok, _} ->
+        :ok
+
+      {:error, _} = err ->
+        if helper_available?() do
+          err
+        else
+          {mods, key} = parse_key_combo(combo)
+          osascript(key_press_script(mods, key), "Key press")
+        end
+    end
+  end
+
+  @doc "Fast path: AXPress at screen point (no cursor hijack, no occlusion check)."
+  def ax_press(x, y) do
+    case native_input_result(
+           ["--event", "axpress", "--x", to_string(x), "--y", to_string(y)],
+           "AXPress"
+         ) do
+      {:ok, _} -> :ok
+      {:error, _} = err -> err
+    end
+  end
+
+  @doc "Focused app / window / control snapshot for OS outcome verification."
+  def os_state do
+    with {:ok, helper} <- accessibility_helper(),
+         {:ok, decoded} <- run_json_helper(helper, ["state"], "OS state") do
+      {:ok,
+       %{
+         focused_app: decoded["focused_app"] || "",
+         window_title: decoded["window_title"] || "",
+         focused_control_label: decoded["focused_control_label"] || "",
+         focused_control_role: decoded["focused_control_role"] || "",
+         window_id: decoded["window_id"],
+         pid: decoded["pid"],
+         app: decoded["focused_app"] || "",
+         bundle_id: decoded["bundle_id"] || "",
+         screen_locked: decoded["screen_locked"] == true,
+         secure_input: decoded["secure_input"] == true,
+         frame: decoded["frame"]
+       }}
+    end
+  end
+
+  @doc "Apple Vision OCR on the focused (or `pid`) window: fast level, no language correction."
+  def ocr(params \\ %{}) do
+    with {:ok, helper} <- accessibility_helper() do
+      args =
+        ["ocr", "--max-items", to_string(Map.get(params, "max_items", 150))] ++
+          case Map.get(params, "pid") do
+            pid when is_integer(pid) -> ["--pid", to_string(pid)]
+            _ -> []
+          end
+
+      run_json_helper(helper, args, "OCR")
+    end
+  end
+
+  @doc """
+  Crop a frame image on disk to `rect` (image pixels). Options: `:fit_edge`,
+  `:max_edge`, `:quality`, `:output`.
+  """
+  def crop(source_path, rect, opts \\ %{}) do
+    with {:ok, helper} <- accessibility_helper() do
+      dir = screenshots_dir()
+      File.mkdir_p!(dir)
+
+      output =
+        Keyword.get(opts, :output) ||
+          Path.join(dir, "crop_#{System.system_time(:millisecond)}.jpg")
+
+      x = rect[:x] || rect["x"]
+      y = rect[:y] || rect["y"]
+      w = rect[:width] || rect["width"]
+      h = rect[:height] || rect["height"]
+
+      args =
+        [
+          "crop",
+          "--input",
+          source_path,
+          "--region",
+          "#{round(x)},#{round(y)},#{round(w)},#{round(h)}",
+          "--output",
+          output,
+          "--quality",
+          to_string(Keyword.get(opts, :quality, 0.85))
+        ] ++
+          case Keyword.get(opts, :fit_edge) do
+            nil ->
+              case Keyword.get(opts, :max_edge) do
+                nil -> []
+                edge -> ["--max-edge", to_string(edge)]
+              end
+
+            edge ->
+              ["--fit-edge", to_string(edge)]
+          end
+
+      with {:ok, %{"ok" => true} = decoded} <- run_json_helper(helper, args, "Crop") do
+        {:ok,
+         %{
+           path: decoded["path"] || output,
+           media_type: decoded["media_type"] || "image/jpeg",
+           width: decoded["width"],
+           height: decoded["height"],
+           crop: decoded["crop"]
+         }}
+      else
+        {:ok, %{"ok" => false, "error" => error}} -> {:error, "Crop failed: #{error}"}
+        {:error, _} = err -> err
+      end
+    end
   end
 
   def scroll(direction, amount \\ 3) do
@@ -442,18 +741,30 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Adapters.MacOS do
   def middle_click(x, y), do: native_click(x, y, "middle", 1, "Middle click", nil)
 
   def left_mouse_down(x, y) do
-    native_pointer(
+    native_input(
       ["--event", "down", "--x", to_string(x), "--y", to_string(y)],
       "Mouse down",
-      ["m:#{x},#{y}", "dd:#{x},#{y}"]
+      fn ->
+        native_pointer(
+          ["--event", "down", "--x", to_string(x), "--y", to_string(y)],
+          "Mouse down",
+          ["m:#{x},#{y}", "dd:#{x},#{y}"]
+        )
+      end
     )
   end
 
   def left_mouse_up(x, y) do
-    native_pointer(
+    native_input(
       ["--event", "up", "--x", to_string(x), "--y", to_string(y)],
       "Mouse up",
-      ["m:#{x},#{y}", "du:#{x},#{y}"]
+      fn ->
+        native_pointer(
+          ["--event", "up", "--x", to_string(x), "--y", to_string(y)],
+          "Mouse up",
+          ["m:#{x},#{y}", "du:#{x},#{y}"]
+        )
+      end
     )
   end
 
@@ -468,7 +779,46 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Adapters.MacOS do
   def clipboard_set(text) when is_binary(text), do: clipboard_write(text)
   def clipboard_clear, do: clipboard_write("")
 
-  def snapshot(params), do: native_accessibility_snapshot(params)
+  def snapshot(params) do
+    case scan(params) do
+      {:ok, %{"elements" => elements}} -> {:ok, elements}
+      {:ok, elements} when is_list(elements) -> {:ok, elements}
+      {:error, _} = err -> err
+    end
+  end
+
+  @doc """
+  Batched AX scan with window metadata. Returns the helper's object:
+  `%{"elements" => [...], "window_id" => ..., "pid" => ..., "title" => ...,
+  "frame" => ..., "node_count" => ..., "complete" => ...}`.
+  """
+  def scan(params \\ %{}) do
+    base_args =
+      [
+        "snapshot",
+        "--max-depth",
+        to_string(Map.get(params, "max_depth", 10)),
+        "--max-elements",
+        to_string(Map.get(params, "max_elements", 200)),
+        "--budget-ms",
+        to_string(Map.get(params, "budget_ms", 60))
+      ] ++
+        if(Map.get(params, "interactive_only") == true, do: ["--interactive-only"], else: []) ++
+        if(Map.get(params, "include_dock") == false, do: ["--no-dock"], else: []) ++
+        if(Map.get(params, "include_menubar") == false, do: ["--no-menubar"], else: [])
+
+    with {:ok, target_args} <- snapshot_target_args(params),
+         {:ok, helper} <- accessibility_helper(),
+         {:ok, decoded} <-
+           run_json_helper(helper, base_args ++ target_args, "Accessibility snapshot") do
+      case decoded do
+        %{"elements" => elements} = map when is_list(elements) -> {:ok, map}
+        list when is_list(list) -> {:ok, %{"elements" => list}}
+        _ -> {:error, "Accessibility helper returned invalid snapshot data"}
+      end
+    end
+  end
+
   def list_surfaces(_params), do: list_windows()
 
   def set_value(%{"x" => x, "y" => y, "text" => text}) do
@@ -568,23 +918,9 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Adapters.MacOS do
   end
 
   defp native_accessibility_snapshot(params) do
-    base_args =
-      [
-        "snapshot",
-        "--max-depth",
-        to_string(Map.get(params, "max_depth", 12)),
-        "--max-elements",
-        to_string(Map.get(params, "max_elements", 800))
-      ] ++ if(Map.get(params, "interactive_only") == true, do: ["--interactive-only"], else: [])
-
-    with {:ok, target_args} <- snapshot_target_args(params),
-         {:ok, helper} <- accessibility_helper(),
-         {:ok, decoded} <-
-           run_json_helper(helper, base_args ++ target_args, "Accessibility snapshot"),
-         true <- is_list(decoded) do
-      {:ok, decoded}
-    else
-      false -> {:error, "Accessibility helper returned invalid snapshot data"}
+    case scan(params) do
+      {:ok, %{"elements" => elements}} -> {:ok, elements}
+      {:ok, elements} when is_list(elements) -> {:ok, elements}
       {:error, _} = error -> error
     end
   end
@@ -618,6 +954,34 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Adapters.MacOS do
     else
       {:ok, []}
     end
+  end
+
+  defp screen_capture_helper do
+    configured = System.get_env("OSA_SCREEN_CAPTURE_HELPER")
+
+    bundled =
+      Path.join(
+        to_string(:code.priv_dir(:optimal_system_agent)),
+        "helpers/osa-screen-capture-darwin"
+      )
+
+    source =
+      Path.expand(
+        "../../../../../../native/macos/ScreenShare/.build/release/ScreenShare",
+        __DIR__
+      )
+
+    [configured, bundled, source]
+    |> Enum.reject(&(&1 in [nil, ""]))
+    |> Enum.find(&(File.regular?(&1) and executable?(&1)))
+    |> case do
+      nil -> {:error, "Bundled macOS screen capture helper is missing"}
+      path -> {:ok, path}
+    end
+  end
+
+  defp helper_available? do
+    match?({:ok, _}, accessibility_helper())
   end
 
   defp accessibility_helper do
@@ -677,7 +1041,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Adapters.MacOS do
   end
 
   defp native_click(x, y, button, clicks, label, fallback) do
-    native_pointer(
+    native_input(
       [
         "--event",
         "click",
@@ -691,8 +1055,97 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Adapters.MacOS do
         to_string(y)
       ],
       label,
-      fallback
+      fn ->
+        native_pointer(
+          [
+            "--event",
+            "click",
+            "--button",
+            button,
+            "--clicks",
+            to_string(clicks),
+            "--x",
+            to_string(x),
+            "--y",
+            to_string(y)
+          ],
+          label,
+          fallback
+        )
+      end
     )
+  end
+
+  defp native_input(args, label, fallback_fun) do
+    case native_input_result(args, label) do
+      {:ok, _} ->
+        :ok
+
+      {:error, _} = error ->
+        if helper_available?() do
+          error
+        else
+          fallback_fun.()
+        end
+    end
+  end
+
+  defp native_input_result(args, label) do
+    case accessibility_helper() do
+      {:ok, helper} ->
+        case run_json_any(helper, ["input" | args], label) do
+          {:ok, %{"ok" => true}} -> {:ok, :ok}
+          {:ok, %{"ok" => false, "reason" => reason}} -> {:error, format_input_reject(reason)}
+          {:ok, %{"ok" => false, "error" => error}} -> {:error, format_input_reject(error)}
+          {:ok, %{"error" => error}} -> {:error, format_input_reject(error)}
+          {:ok, _} -> {:ok, :ok}
+          {:error, _} = err -> err
+        end
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  # The helper reports structured rejection reasons with a non-zero exit code;
+  # decode the JSON payload regardless of exit status so callers see the reason.
+  defp run_json_any(helper, args, label) do
+    case BoundedCmd.run(helper, args, label: label, target: "macOS Accessibility API") do
+      {:ok, output, _code} ->
+        case Jason.decode(output) do
+          {:ok, decoded} ->
+            {:ok, decoded}
+
+          {:error, _} ->
+            {:error, "#{label} returned invalid JSON: #{String.slice(output, 0, 200)}"}
+        end
+
+      {:timeout, why} ->
+        {:error, why}
+    end
+  end
+
+  @doc "Human-readable messages for native input rejection reasons."
+  def format_input_reject(reason) do
+    case to_string(reason) do
+      "hands-busy" ->
+        "Input stopped (keyboard or mouse was active: hands-busy). No input was sent. Observe again, then try this step again."
+
+      "screen-locked" ->
+        "Input stopped (the screen is locked: screen-locked). No input was sent."
+
+      "accessibility" ->
+        "Input stopped (macOS Accessibility permission is missing: accessibility)."
+
+      "protected" ->
+        "Input stopped (the control is a protected credential field: protected). A human must handle it."
+
+      "not-pressable" ->
+        "AXPress is not available at that point (not-pressable); fall back to a coordinate click."
+
+      other ->
+        "Input stopped (#{other}). No input was sent."
+    end
   end
 
   defp native_pointer(args, label, fallback) do

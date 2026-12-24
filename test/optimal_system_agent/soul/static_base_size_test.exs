@@ -39,6 +39,10 @@ defmodule OptimalSystemAgent.Soul.StaticBaseSizeTest do
     # measurement is deterministic and reflects only what ships. The BUNDLED
     # `priv/rules/` still count (they are product) — only the user's personal
     # `~/.osa/rules/` is excluded.
+    # Shipped default: the opt-in tools add no prompt text unless switched on.
+    orig_experimental = Application.get_env(:optimal_system_agent, :experimental_tools_enabled)
+    Application.put_env(:optimal_system_agent, :experimental_tools_enabled, false)
+
     orig_home = System.get_env("OSA_HOME")
     empty_home = Path.join(System.tmp_dir!(), "osa_static_base_test_home")
     File.mkdir_p!(empty_home)
@@ -47,6 +51,8 @@ defmodule OptimalSystemAgent.Soul.StaticBaseSizeTest do
     Soul.invalidate_static_base()
 
     on_exit(fn ->
+      Application.put_env(:optimal_system_agent, :experimental_tools_enabled, orig_experimental)
+
       if orig == nil,
         do: Application.delete_env(:optimal_system_agent, :lean_system_prompt),
         else: Application.put_env(:optimal_system_agent, :lean_system_prompt, orig)

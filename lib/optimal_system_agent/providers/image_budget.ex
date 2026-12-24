@@ -119,18 +119,39 @@ defmodule OptimalSystemAgent.Providers.ImageBudget do
   def run(body, opts \\ []) when is_map(body) do
     {cap, trigger, reclaim} = resolve_thresholds(opts)
     messages = fetch_messages(body)
+    image_count = count_images(messages)
+
+    # Text-only request: eviction has nothing to evict. Skip body_byte_size/1,
+    # which JSON-encodes the whole body (system + tool schemas + all messages)
+    # on every provider call — even when there is no image to budget.
+    if image_count == 0 do
+      {body,
+       %{
+         evicted: 0,
+         images_remaining: 0,
+         body_bytes_before: 0,
+         body_bytes_after: 0,
+         trigger_bytes: trigger,
+         reclaim_bytes: reclaim
+       }}
+    else
+      run_with_images(body, messages, image_count, cap, trigger, reclaim)
+    end
+  end
+
+  defp run_with_images(body, messages, image_count, cap, trigger, reclaim) do
     before = body_byte_size(body)
 
     base_outcome = %{
       evicted: 0,
-      images_remaining: count_images(messages),
+      images_remaining: image_count,
       body_bytes_before: before,
       body_bytes_after: before,
       trigger_bytes: trigger,
       reclaim_bytes: reclaim
     }
 
-    if before <= trigger or messages == [] do
+    if before <= trigger do
       # No-op: body returned byte-for-byte unchanged.
       {body, base_outcome}
     else

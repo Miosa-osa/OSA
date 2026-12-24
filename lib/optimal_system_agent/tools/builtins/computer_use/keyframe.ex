@@ -64,35 +64,85 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Keyframe do
   Returns :ok or {:doom_loop, step_count}.
   """
   def detect_doom_loop(journal_dir) do
-    case read_journal(journal_dir) do
-      {:ok, entries} when length(entries) >= 3 ->
-        # Use the explicit keyframe_hash field when present — it captures
-        # visual screen state and is the authoritative signal for loop
-        # detection.  Fall back to hashing action+result for entries recorded
-        # before keyframe capture was wired up.
-        last_3_hashes =
-          entries
-          |> Enum.take(-3)
-          |> Enum.map(fn entry ->
-            case Map.get(entry, "keyframe_hash") do
-              nil ->
-                action = Map.get(entry, "action", "")
-                result = Map.get(entry, "result", "")
-                :crypto.hash(:sha256, "#{action}:#{result}") |> Base.encode16(case: :lower)
+    # Only the last 3 entries matter. Reading the whole journal and decoding
+    # every line on every action made this O(n^2) over a session; read just the
+    # tail bytes instead.
+    entries = read_tail_entries(journal_dir, 3)
 
-              hash ->
-                hash
-            end
-          end)
+    if length(entries) >= 3 do
+      # Use the explicit keyframe_hash field when present — it captures
+      # visual screen state and is the authoritative signal for loop
+      # detection.  Fall back to hashing action+result for entries recorded
+      # before keyframe capture was wired up.
+      last_3_hashes =
+        entries
+        |> Enum.take(-3)
+        |> Enum.map(fn entry ->
+          case Map.get(entry, "keyframe_hash") do
+            nil ->
+              action = Map.get(entry, "action", "")
+              result = Map.get(entry, "result", "")
+              :crypto.hash(:sha256, "#{action}:#{result}") |> Base.encode16(case: :lower)
 
-        if length(Enum.uniq(last_3_hashes)) == 1 do
-          {:doom_loop, length(entries)}
-        else
-          :ok
-        end
+            hash ->
+              hash
+          end
+        end)
 
-      _ ->
+      if length(Enum.uniq(last_3_hashes)) == 1 do
+        {:doom_loop, 3}
+      else
         :ok
+      end
+    else
+      :ok
+    end
+  end
+
+  # Read at most the last `count` JSONL entries without scanning the file.
+  defp read_tail_entries(journal_dir, count) do
+    path = Path.join(journal_dir, "journal.jsonl")
+
+    with {:ok, %{size: size}} when size > 0 <- File.stat(path),
+         {:ok, fd} <- :file.open(path, [:read, :raw, :binary]) do
+      try do
+        chunk = min(size, 16_384)
+        start = max(size - chunk, 0)
+
+        case :file.pread(fd, start, chunk) do
+          {:ok, data} ->
+            lines = String.split(data, "\n", trim: true)
+
+            # If we started mid-file, the first line may be a partial entry.
+            lines = if start > 0 and length(lines) > 1, do: tl(lines), else: lines
+
+            lines
+            |> Enum.take(-count)
+            |> Enum.flat_map(fn line ->
+              case Jason.decode(line) do
+                {:ok, entry} when is_map(entry) -> [entry]
+                _ -> []
+              end
+            end)
+            |> then(fn entries ->
+              if length(entries) >= count do
+                entries
+              else
+                case read_journal(journal_dir) do
+                  {:ok, all} -> Enum.take(all, -count)
+                  _ -> entries
+                end
+              end
+            end)
+
+          _ ->
+            []
+        end
+      after
+        :file.close(fd)
+      end
+    else
+      _ -> []
     end
   end
 

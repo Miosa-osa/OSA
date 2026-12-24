@@ -147,7 +147,8 @@ defmodule OptimalSystemAgent.Providers.Cohere do
         "type" => "function",
         "function" => %{
           "name" => tool.name,
-          "description" => tool.description,
+          "description" =>
+            OptimalSystemAgent.Agent.PromptCatalog.tool_description(tool.name, tool.description),
           "parameters" => tool.parameters
         }
       }

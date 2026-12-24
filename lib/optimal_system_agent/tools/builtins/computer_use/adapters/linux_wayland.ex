@@ -17,7 +17,12 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Adapters.LinuxWayland do
 
   alias OptimalSystemAgent.Tools.BoundedCmd
   alias OptimalSystemAgent.Tools.Builtins.ComputerUse.AppAllowlist
-  alias OptimalSystemAgent.Tools.Builtins.ComputerUse.Adapters.LinuxX11
+
+  @supported_actions ~w(
+    screenshot click double_click type key move_mouse drag get_tree snapshot
+    right_click middle_click triple_click left_mouse_down left_mouse_up hold_key
+    wait launch clipboard_get clipboard_set clipboard_clear
+  )
 
   @wtype_mods %{
     "ctrl" => "ctrl",
@@ -125,7 +130,120 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Adapters.LinuxWayland do
   end
 
   @impl true
-  def get_tree, do: LinuxX11.get_tree()
+  def get_tree do
+    cond do
+      not atspi_bus_available?() ->
+        {:error,
+         "AT-SPI2 accessibility bus is not available on this Wayland session " <>
+           "(no DBUS_SESSION_BUS_ADDRESS or AT_SPI_BUS_ADDRESS); use screenshots"}
+
+      not has?("python3") ->
+        {:error, "AT-SPI2 tree requires python3"}
+
+      true ->
+        case atspi_script_path() do
+          nil ->
+            {:error, "AT-SPI2 helper script (priv/scripts/atspi_tree.py) not found"}
+
+          script ->
+            case BoundedCmd.run("python3", [script, "--max-depth", "10", "--max-elements", "100"],
+                   label: "AT-SPI2 tree walk",
+                   target: "the desktop accessibility bus",
+                   env: [{"PYTHONDONTWRITEBYTECODE", "1"}]
+                 ) do
+              {:timeout, why} ->
+                {:error, why}
+
+              {:ok, output, 0} ->
+                parse_atspi_json(output)
+
+              {:ok, output, code} ->
+                {:error,
+                 "AT-SPI2 failed (exit #{code}): #{String.slice(String.trim(output), 0, 200)}"}
+            end
+        end
+    end
+  rescue
+    e in ErlangError -> {:error, "AT-SPI2 unavailable: #{inspect(e)}"}
+  end
+
+  @doc "Capability list advertised by the capability-aware prompt helper."
+  def supported_actions, do: @supported_actions
+
+  @doc "AT-SPI2 snapshot (same tree as get_tree)."
+  def snapshot(_params \\ %{}), do: get_tree()
+
+  @doc "True when the session exposes a D-Bus / AT-SPI accessibility bus address."
+  def atspi_bus_available? do
+    env_present?("AT_SPI_BUS_ADDRESS") or env_present?("DBUS_SESSION_BUS_ADDRESS")
+  end
+
+  @doc "Parse AT-SPI2 helper JSON into Accessibility-compatible element maps."
+  def parse_atspi_json(json) when is_binary(json) do
+    case Jason.decode(String.trim(json)) do
+      {:ok, list} when is_list(list) -> {:ok, Enum.map(list, &normalize_atspi/1)}
+      {:ok, map} when is_map(map) -> {:ok, [normalize_atspi(map)]}
+      {:ok, nil} -> {:ok, []}
+      {:error, _} -> {:error, "AT-SPI2 JSON parse error: #{String.slice(json, 0, 200)}"}
+      _ -> {:error, "AT-SPI2 returned invalid data"}
+    end
+  end
+
+  def parse_atspi_json(_), do: {:error, "AT-SPI2 returned invalid data"}
+
+  defp normalize_atspi(raw) when is_map(raw) do
+    %{
+      role: normalize_atspi_role(raw["role"] || raw["Role"]),
+      name: to_string(raw["name"] || ""),
+      value: to_string(raw["value"] || ""),
+      x: to_int(raw["x"]),
+      y: to_int(raw["y"]),
+      width: to_int(raw["width"]),
+      height: to_int(raw["height"]),
+      pid: to_int_or_nil(raw["pid"]),
+      path: List.wrap(raw["path"]),
+      identifier: to_string(raw["identifier"] || ""),
+      actions: List.wrap(raw["actions"]) |> Enum.filter(&is_binary/1),
+      enabled: raw["enabled"],
+      focused: raw["focused"],
+      selected: raw["selected"]
+    }
+  end
+
+  defp normalize_atspi_role(role) when is_binary(role) do
+    role |> String.trim() |> String.downcase()
+  end
+
+  defp normalize_atspi_role(_), do: "unknown"
+
+  defp to_int(v) when is_integer(v), do: v
+  defp to_int(v) when is_float(v), do: round(v)
+  defp to_int(_), do: 0
+
+  defp to_int_or_nil(v) when is_integer(v), do: v
+  defp to_int_or_nil(v) when is_float(v), do: round(v)
+  defp to_int_or_nil(_), do: nil
+
+  defp env_present?(name) do
+    case System.get_env(name) do
+      v when is_binary(v) -> String.trim(v) != ""
+      _ -> false
+    end
+  end
+
+  defp atspi_script_path do
+    candidates =
+      case :code.priv_dir(:optimal_system_agent) do
+        path when is_list(path) ->
+          [Path.join(List.to_string(path), "scripts/atspi_tree.py")]
+
+        _ ->
+          []
+      end
+
+    (candidates ++ [Path.join([File.cwd!(), "priv", "scripts", "atspi_tree.py"])])
+    |> Enum.find(&File.exists?/1)
+  end
 
   # ── Extended callbacks (Server guards with function_exported?/3) ─────
 

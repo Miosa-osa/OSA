@@ -1129,6 +1129,11 @@ defmodule OptimalSystemAgent.Tools.Registry do
       "pty_read" => OptimalSystemAgent.Tools.Builtins.Pty.PtyRead,
       "pty_wait" => OptimalSystemAgent.Tools.Builtins.Pty.PtyWait,
       "pty_stop" => OptimalSystemAgent.Tools.Builtins.Pty.PtyStop,
+
+      # ── Phase 3 speed: persistent command sessions + script mode + freeform patch ─
+      "exec_command" => OptimalSystemAgent.Tools.Builtins.ExecCommand.Tool,
+      "script" => OptimalSystemAgent.Tools.Builtins.Script.Tool,
+      "apply_patch" => OptimalSystemAgent.Tools.Builtins.ApplyPatch,
       "task_write" => OptimalSystemAgent.Tools.Builtins.TaskWrite.Tool,
       "memory_save" => OptimalSystemAgent.Tools.Builtins.MemorySave.Tool,
       "memory_recall" => OptimalSystemAgent.Tools.Builtins.MemoryRecall.Tool,
@@ -1216,6 +1221,20 @@ defmodule OptimalSystemAgent.Tools.Registry do
       "save_skill" => OptimalSystemAgent.Tools.Builtins.SaveSkill,
       "find_skill" => OptimalSystemAgent.Tools.Builtins.FindSkill,
       "computer_use" => OptimalSystemAgent.Tools.Builtins.ComputerUse,
+
+      # ── Standalone computer_* CUA tools (Optimal CUA parity) ───────────
+      # Discovered when computer use is enabled; all are deferred so ordinary
+      # coding turns do not carry them. Underscores, not dots: Anthropic and
+      # OpenAI reject a request whose tool names leave `[a-zA-Z0-9_-]`.
+      "computer_plan_actions" => OptimalSystemAgent.Tools.Builtins.Computer.PlanActions,
+      "computer_finished" => OptimalSystemAgent.Tools.Builtins.Computer.Finished,
+      "computer_call_user" => OptimalSystemAgent.Tools.Builtins.Computer.CallUser,
+      "computer_open_url" => OptimalSystemAgent.Tools.Builtins.Computer.OpenUrl,
+      "computer_get_url" => OptimalSystemAgent.Tools.Builtins.Computer.GetUrl,
+      "computer_execute_javascript" =>
+        OptimalSystemAgent.Tools.Builtins.Computer.ExecuteJavascript,
+      "computer_read_text" => OptimalSystemAgent.Tools.Builtins.Computer.ReadText,
+      "computer_wait_for_text" => OptimalSystemAgent.Tools.Builtins.Computer.WaitForText,
       "verify_loop" => OptimalSystemAgent.Verification.Tools.VerifyLoop,
       "spawn_conversation" => OptimalSystemAgent.Conversations.Tools.SpawnConversation,
       "start_speculative" => OptimalSystemAgent.Speculative.Tools.StartSpeculative,
@@ -1263,7 +1282,10 @@ defmodule OptimalSystemAgent.Tools.Registry do
       "expand_output" => OptimalSystemAgent.Tools.Builtins.ExpandOutput,
 
       # ── Advisor consult (per-step routing epic, item 4) ─────────────────
-      "advisor_consult" => OptimalSystemAgent.Tools.Builtins.AdvisorConsult
+      "advisor_consult" => OptimalSystemAgent.Tools.Builtins.AdvisorConsult,
+
+      # ── External harness delegation (Claude Code / Codex / OpenCode) ───
+      "harness_delegate" => OptimalSystemAgent.Tools.Builtins.HarnessDelegate
 
       # NOT registered on purpose: mcts_index, wallet_ops, and the vault_*
       # tools have no backend (MCTS.Indexer / Integrations.Wallet / Vault do

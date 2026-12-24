@@ -62,6 +62,199 @@ defmodule OptimalSystemAgent.Utils.Tokens do
   def byte_floor(text) when is_binary(text) do
     div(byte_size(text) + @bytes_per_token - 1, @bytes_per_token)
   end
+
+  # ── Token-estimate cache (SP-4) ─────────────────────────────────────────
+  #
+  # `Compactor.estimate_tokens/1` runs on the full history on every loop
+  # iteration (the proactive-compaction check, `Context.build`, `utilization`),
+  # and the heuristic is a regex split + scan over every text block. With a
+  # 300k-token history that is a real per-iteration cost for a number that
+  # almost never changes for old messages: history is append-only, so every
+  # message except the newest one was already measured last iteration.
+  #
+  # Cache per message and per string in a named ETS table keyed by two
+  # independent term hashes plus byte length. A miss recomputes exactly the
+  # same estimate as before, so cached and uncached results are identical.
+  # The table is owned by a long-lived process when available; a cache owned
+  # by a short-lived caller is harmless (it just disappears and the next call
+  # recreates it) because every entry is a pure function of its key.
+  @cache_table :osa_token_estimate_cache
+  @max_cache_entries 50_000
+
+  @doc false
+  def cache_table, do: @cache_table
+
+  @doc """
+  Token estimate with memoisation. Identical result to `estimate/1`, plus a
+  bounded ETS cache so repeated calls over unchanged text cost a hash instead
+  of a regex pass.
+
+  The optional tokenizer backend is selected by `:token_estimator` config:
+  `:heuristic` (default) keeps the word+punctuation heuristic; `:nif` asks the
+  Rust `OptimalSystemAgent.NIF.count_tokens/1` when that module is loaded and
+  falls back to the heuristic otherwise (the NIF is not built in every
+  release, and a tokenizer failure must never take a turn down).
+  """
+  @spec estimate_cached(String.t() | any()) :: non_neg_integer()
+  def estimate_cached(text) when is_binary(text) do
+    if text == "" do
+      0
+    else
+      key =
+        {:text, byte_size(text), :erlang.phash2(text, 2_147_483_647),
+         :erlang.phash2(text, 2_147_483_629)}
+
+      case cache_get(key) do
+        {:ok, tokens} ->
+          tokens
+
+        :miss ->
+          tokens = estimate_with_backend(text)
+          cache_put(key, tokens)
+          tokens
+      end
+    end
+  end
+
+  def estimate_cached(_), do: 0
+
+  @doc false
+  @spec message_cache_key(term()) :: tuple()
+  def message_cache_key(message) do
+    {:msg, :erlang.phash2(message, 2_147_483_647), :erlang.phash2(message, 2_147_483_629)}
+  end
+
+  @doc false
+  @spec cache_get(term()) :: {:ok, non_neg_integer()} | :miss
+  def cache_get(key) do
+    ensure_cache_table()
+
+    case :ets.lookup(@cache_table, key) do
+      [{^key, tokens}] when is_integer(tokens) ->
+        bump_stat(2)
+        {:ok, tokens}
+
+      _ ->
+        bump_stat(3)
+        :miss
+    end
+  rescue
+    _ -> :miss
+  end
+
+  @doc false
+  @spec cache_put(term(), non_neg_integer()) :: :ok
+  def cache_put(key, tokens) when is_integer(tokens) and tokens >= 0 do
+    ensure_cache_table()
+
+    if :ets.info(@cache_table, :size) > @max_cache_entries do
+      :ets.delete_all_objects(@cache_table)
+      :ets.insert(@cache_table, {:stats, 0, 0})
+    end
+
+    :ets.insert(@cache_table, {key, tokens})
+    :ok
+  rescue
+    _ -> :ok
+  end
+
+  @doc "Clear the token-estimate cache (test/maintenance seam)."
+  @spec clear_cache() :: :ok
+  def clear_cache do
+    ensure_cache_table()
+    :ets.delete_all_objects(@cache_table)
+    :ets.insert(@cache_table, {:stats, 0, 0})
+    :ok
+  rescue
+    _ -> :ok
+  end
+
+  @doc "Cache hit/miss counters and current entry count."
+  @spec cache_stats() :: %{
+          hits: non_neg_integer(),
+          misses: non_neg_integer(),
+          size: non_neg_integer()
+        }
+  def cache_stats do
+    ensure_cache_table()
+
+    {hits, misses} =
+      case :ets.lookup(@cache_table, :stats) do
+        [{:stats, h, m}] -> {h, m}
+        _ -> {0, 0}
+      end
+
+    %{hits: hits, misses: misses, size: :ets.info(@cache_table, :size)}
+  rescue
+    _ -> %{hits: 0, misses: 0, size: 0}
+  end
+
+  defp estimate_with_backend(text) do
+    case Application.get_env(:optimal_system_agent, :token_estimator, :heuristic) do
+      :nif ->
+        case nif_estimate(text) do
+          nil -> estimate(text)
+          n -> n
+        end
+
+      _ ->
+        estimate(text)
+    end
+  end
+
+  # Safe, optional NIF call: the module is only present when native/osa_nif was
+  # compiled and loaded. Anything other than a clean non-negative integer —
+  # module missing, function missing, raised, thrown, exited — returns nil so
+  # the heuristic takes over.
+  defp nif_estimate(text) do
+    with true <- Code.ensure_loaded?(OptimalSystemAgent.NIF),
+         true <- function_exported?(OptimalSystemAgent.NIF, :count_tokens, 1) do
+      try do
+        case apply(OptimalSystemAgent.NIF, :count_tokens, [text]) do
+          n when is_integer(n) and n >= 0 -> n
+          _ -> nil
+        end
+      rescue
+        _ -> nil
+      catch
+        _, _ -> nil
+      end
+    else
+      _ -> nil
+    end
+  end
+
+  defp ensure_cache_table do
+    case :ets.whereis(@cache_table) do
+      :undefined ->
+        try do
+          :ets.new(@cache_table, [
+            :named_table,
+            :public,
+            :set,
+            read_concurrency: true,
+            write_concurrency: true
+          ])
+
+          :ets.insert(@cache_table, {:stats, 0, 0})
+        rescue
+          ArgumentError -> :ok
+        end
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp bump_stat(index) do
+    if :ets.whereis(@cache_table) != :undefined do
+      :ets.update_counter(@cache_table, :stats, {index, 1})
+    end
+
+    :ok
+  rescue
+    _ -> :ok
+  end
 end
 
 defmodule OptimalSystemAgent.Utils.Text do

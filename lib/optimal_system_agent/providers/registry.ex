@@ -1273,7 +1273,7 @@ defmodule OptimalSystemAgent.Providers.Registry do
     retried =
       Resilience.with_retry(
         fn ctx -> apply_provider(module, messages, merge_retry_ctx(opts, ctx)) end,
-        retry_opts(provider)
+        retry_opts(provider, nil, opts)
       )
 
     case retried do
@@ -1379,7 +1379,7 @@ defmodule OptimalSystemAgent.Providers.Registry do
       if stream_capable?(module) do
         Resilience.with_retry(
           fn ctx -> native_stream(module, messages, callback, merge_retry_ctx(opts, ctx)) end,
-          retry_opts(provider, on_retry)
+          retry_opts(provider, on_retry, opts)
         )
       else
         # Provider does not implement streaming — go straight to sync.
@@ -1562,7 +1562,7 @@ defmodule OptimalSystemAgent.Providers.Registry do
   # Build retry options for Resilience.with_retry: logs, emits a TUI-facing
   # `:provider_retry` system event, and (optionally) forwards to a stream
   # callback so a live stream can surface "retrying (n/max)…".
-  defp retry_opts(provider, extra_on_retry \\ nil) do
+  defp retry_opts(provider, extra_on_retry, request_opts) do
     on_retry = fn info ->
       Logger.warning(
         "[resilience] #{provider} retry #{info.next_attempt}/#{info.max_attempts} " <>
@@ -1574,7 +1574,12 @@ defmodule OptimalSystemAgent.Providers.Registry do
       :ok
     end
 
-    [on_retry: on_retry] ++ fail_fast_opts(provider)
+    # Carry the request's retry profile (interactive/fast turns get a 2-3
+    # attempt budget instead of the long-running default) into Resilience.
+    profile_opts =
+      Keyword.take(request_opts, [:retry_profile, :interactive?, :effort, :max_attempts])
+
+    [on_retry: on_retry] ++ profile_opts ++ fail_fast_opts(provider)
   end
 
   # `:ollama` (the strictly-local daemon on localhost, NOT `:ollama_cloud`,

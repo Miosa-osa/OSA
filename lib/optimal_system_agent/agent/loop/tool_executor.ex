@@ -386,6 +386,8 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
   #   4. saved-rule check + interactive ask (maybe_ask/2)
   @doc false
   def approve_tool_call(tool_call, state) do
+    tool_call = canonical_call(tool_call)
+
     circuit_breaker =
       OptimalSystemAgent.Agent.Safety.DangerousCommands.classify(tool_call)
 
@@ -416,6 +418,11 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
     # a waived breaker match is NOT an automatic allow.
     breaker_decision = enforce_circuit_breaker(circuit_breaker, mode, tool_call, state)
 
+    # Opt-in separate-model reviewer (Guardian). Default off; when enabled it
+    # reviews risky calls (mutating computer_use/browser actions, shell, writes)
+    # and can block or ask even in overdrive.
+    guardian = guardian_reviewer(tool_call, state)
+
     cond do
       match?({:blocked, _}, breaker_decision) ->
         breaker_decision
@@ -434,6 +441,12 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
       # reason: overdrive must not "allow" a write that then fails at execute.
       match?({:blocked, _}, hard_deny) ->
         hard_deny
+
+      match?({:blocked, _}, guardian) ->
+        guardian
+
+      match?({:ask, _, _}, guardian) ->
+        guardian
 
       # Step 1c′ — a recursive/forced delete whose target the breaker cannot
       # statically resolve (`rm -rf "$(pwd)"`, backticks, `${VAR}`, a glob
@@ -724,8 +737,60 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
   #     interactive prompts are disabled (headless channels) FAIL CLOSED —
   #     the explicit `:non_interactive_permission_bypass` config restores the
   #     old auto-allow (config/test.exs and deliberate unattended runs).
+  # Opt-in Guardian reviewer (config :optimal_system_agent, :guardian_reviewer,
+  # enabled: true). Returns :ok (proceed), {:blocked, msg}, or an ask tuple.
+  defp guardian_reviewer(tool_call, state) do
+    cfg = Application.get_env(:optimal_system_agent, :guardian_reviewer, [])
+
+    if Keyword.get(cfg, :enabled, false) and
+         OptimalSystemAgent.Agent.Safety.Guardian.review_worthy?(tool_call) do
+      case OptimalSystemAgent.Agent.Safety.Guardian.review_with_model(tool_call, state, []) do
+        :allow -> :ok
+        {:deny, reason} -> {:blocked, "Blocked: " <> to_string(reason)}
+        {:ask, reason} -> {:ask, PermissionBroker.new_request_id(), to_string(reason)}
+      end
+    else
+      :ok
+    end
+  rescue
+    _ -> :ok
+  end
+
+  # The registry runs a tool under its aliases too (`patch` for `apply_patch`,
+  # `write_file` for `file_write`), but every rule below matches on the real
+  # name. Resolve it first, or an alias walks past them all.
+  defp canonical_call(%{name: name} = tool_call) when is_binary(name) do
+    case Tools.module_for_alias(name) do
+      nil ->
+        tool_call
+
+      mod ->
+        if Tools.module_for(name) == mod, do: %{tool_call | name: mod.name()}, else: tool_call
+    end
+  end
+
+  defp canonical_call(tool_call), do: tool_call
+
+  # Calls that skip the approval prompt because they only observe. The name list
+  # covers tools that are read-only by nature. `computer_use` is the one tool
+  # whose answer depends on its input, so its perception actions are listed here
+  # explicitly. This deliberately does NOT consult each tool's own `read_only?/2`:
+  # that callback drives scheduling and UI, and tools answer it loosely
+  # (`monitor` runs a shell command, `git diff --output=` writes a file).
+  # `clipboard_get` is left out because a clipboard often holds a password.
+  @perception_actions ~w(screenshot get_tree snapshot list_apps list_windows
+                         list_surfaces list_tabs cursor cursor_position wait
+                         wait_for settle find zoom)
+
+  defp read_only_call?(%{name: "computer_use"} = tool_call) do
+    args = Map.get(tool_call, :arguments) || %{}
+    is_map(args) and args["action"] in @perception_actions
+  end
+
+  defp read_only_call?(tool_call), do: permission_tier_allows?(:read_only, tool_call.name)
+
   defp maybe_ask(tool_call, state) do
-    if permission_tier_allows?(:read_only, tool_call.name) do
+    if read_only_call?(tool_call) do
       :allow
     else
       args = Map.get(tool_call, :arguments) || %{}
@@ -1563,6 +1628,7 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
     # Normalize result for hooks/events
     result_str =
       case tool_result do
+        {:image, _mt, _b64, path, _caption} -> "[image: #{path}]"
         {:image, _mt, _b64, path} -> "[image: #{path}]"
         text when is_binary(text) -> text
         other -> inspect(other)
@@ -1813,6 +1879,23 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
     # the exact tool that was called (required by Ollama and OpenAI-compat).
     tool_msg =
       case tool_result do
+        {:image, media_type, b64, path, caption} ->
+          text =
+            case caption do
+              c when is_binary(c) and c != "" -> "Image: #{path}\n" <> c
+              _ -> "Image: #{path}"
+            end
+
+          %{
+            role: "tool",
+            tool_call_id: tool_call.id,
+            name: tool_call.name,
+            content: [
+              %{type: "text", text: text},
+              %{type: "image", source: %{type: "base64", media_type: media_type, data: b64}}
+            ]
+          }
+
         {:image, media_type, b64, path} ->
           %{
             role: "tool",
@@ -1922,14 +2005,10 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
   # fires if the key is stripped. Raise per-deployment via
   # OSA_TOOL_OUTPUT_MAX_CHARS (runtime.exs). Named "chars" for operators — for
   # the mostly-ASCII tool output this bounds, chars ≈ bytes.
-  @default_tool_output_cap 16_384
   @doc false
   @spec tool_output_cap() :: pos_integer()
   def tool_output_cap do
-    case Application.get_env(:optimal_system_agent, :max_tool_output_bytes) do
-      n when is_integer(n) and n > 0 -> n
-      _ -> @default_tool_output_cap
-    end
+    OptimalSystemAgent.Agent.Loop.ToolOutputPolicy.byte_cap()
   end
 
   defp count_lines(""), do: 0
@@ -2172,6 +2251,14 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
     end
   end
 
+  defp halt_result_text(:finished, %{summary: summary}) when is_binary(summary) do
+    "[TASK COMPLETE] " <> summary
+  end
+
+  defp halt_result_text(kind, payload) do
+    "[#{kind}] " <> inspect(payload, limit: 20)
+  end
+
   defp handle_execute_result(result, tool_name, enriched_args) do
     case result do
       # FATAL class — a tool (or the dispatch layer) declaring that the turn
@@ -2182,8 +2269,16 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
       {:error, {:fatal, reason}} ->
         ToolError.fatal!(to_text(reason))
 
-      {:ok, {:image, %{media_type: mt, data: b64, path: p}}} ->
-        {:image, mt, b64, p}
+      # Task-completion halt contract (computer_finished / call_user variants):
+      # keep the signal for the loop process and hand the model a clean summary.
+      {:halt, kind, payload} when is_atom(kind) ->
+        session_id = Map.get(enriched_args, "__session_id__")
+        OptimalSystemAgent.Agent.HaltSignal.signal(session_id, kind, payload)
+        Process.put(:osa_halt, {kind, payload})
+        halt_result_text(kind, payload)
+
+      {:ok, {:image, %{media_type: mt, data: b64, path: p} = meta}} ->
+        {:image, mt, b64, p, Map.get(meta, :caption)}
 
       {:ok, content, metadata} when is_map(metadata) ->
         Process.put(:osa_tool_metadata, metadata)
@@ -2213,8 +2308,8 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolExecutor do
               )
 
               case Tools.execute(alt_tool, enriched_args) do
-                {:ok, {:image, %{media_type: mt, data: b64, path: p}}} ->
-                  {:image, mt, b64, p}
+                {:ok, {:image, %{media_type: mt, data: b64, path: p} = meta}} ->
+                  {:image, mt, b64, p, Map.get(meta, :caption)}
 
                 {:ok, alt_content} ->
                   "[used #{alt_tool} as fallback for #{tool_name}]\n#{alt_content}"

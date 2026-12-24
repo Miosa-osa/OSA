@@ -51,6 +51,7 @@ defmodule OptimalSystemAgent.Agent.Loop.ProactiveCompaction do
   alias OptimalSystemAgent.Agent.CompactionEvents
   alias OptimalSystemAgent.Agent.CompactionSafety
   alias OptimalSystemAgent.Agent.Loop.CompactionThresholds
+  alias OptimalSystemAgent.Agent.Loop.CompactionReload
   # NOTE: `Compactor` above is aliased to `ContextEngine.Router`, so the real
   # `Agent.Compactor` (which owns the bounded summarizer call) needs its own
   # name here. Provider calls now go through `AgentCompactor.bounded_chat/2`
@@ -195,6 +196,194 @@ defmodule OptimalSystemAgent.Agent.Loop.ProactiveCompaction do
     end
   rescue
     _ -> false
+  end
+
+  # ── Background precomputed compaction (SP-8 / opencode parity) ──────────
+  #
+  # Compaction used to be a blocking LLM round trip inside `do_iteration`:
+  # the turn froze for the summarizer's full latency right when the context
+  # crossed `compact_at`. Instead, once usage crosses a high-water mark
+  # (`:compaction_precompute_ratio`, default 70% of `compact_at`), the
+  # summarizer starts in the background. When the threshold is actually
+  # crossed, the next iteration applies the ready candidate in microseconds
+  # (new messages appended while it ran are kept verbatim on the tail).
+  #
+  # Failure budget: after `:compaction_precompute_max_failures` (default 2)
+  # failed background summaries, precompute stops trying for that session
+  # until a successful compaction resets it; the synchronous path still works.
+
+  @default_precompute_ratio 0.70
+  @default_precompute_max_failures 2
+  @default_precompute_ttl_ms 10 * 60_000
+  @precompute_table :osa_compaction_precompute
+
+  @doc "Token count at which background precompute starts for `cw`."
+  @spec precompute_at(pos_integer(), String.t() | nil) :: non_neg_integer()
+  def precompute_at(cw, model \\ nil) when is_integer(cw) and cw > 0 do
+    trunc(CompactionThresholds.compact_at(cw, model) * precompute_ratio())
+  end
+
+  @doc """
+  True when usage has crossed the precompute high-water mark (but is still
+  below `compact_at`) and no candidate/in-flight summary exists for the session.
+  """
+  @spec should_precompute?(map(), non_neg_integer()) :: boolean()
+  def should_precompute?(_state, cw) when not is_integer(cw) or cw <= 0, do: false
+
+  def should_precompute?(state, cw) do
+    if enabled?() and precompute_enabled?() and not breaker_open?(session_of(state)) do
+      tokens = estimated_tokens(state)
+      model = model_of(state)
+      compact_at = CompactionThresholds.compact_at(cw, model)
+
+      tokens >= precompute_at(cw, model) and tokens < compact_at and
+        not precompute_inflight?(session_of(state)) and
+        not candidate_present?(session_of(state)) and
+        precompute_failures(session_of(state)) < max_precompute_failures()
+    else
+      false
+    end
+  rescue
+    _ -> false
+  end
+
+  @doc """
+  Start a background precompute for `state`'s messages. Returns `:ok` when a
+  task was started, `:skipped` otherwise. Never blocks.
+  """
+  @spec start_precompute_async(map(), keyword()) :: :ok | :skipped
+  def start_precompute_async(state, opts \\ []) do
+    sid = session_of(state)
+
+    if precompute_inflight?(sid) or candidate_present?(sid) or
+         precompute_failures(sid) >= max_precompute_failures() do
+      :skipped
+    else
+      key = precompute_id(sid)
+      ensure_precompute_table()
+      :ets.insert(@precompute_table, {{:inflight, key}, System.monotonic_time(:millisecond)})
+
+      messages = Map.get(state, :messages, [])
+      known_tokens = Map.get(state, :last_input_tokens, 0)
+      context_window = Keyword.get(opts, :context_window, :unknown)
+
+      run = fn ->
+        started = System.monotonic_time(:millisecond)
+
+        try do
+          fold_opts = [
+            context_window: context_window,
+            known_tokens: known_tokens,
+            announce: false
+          ]
+
+          case build_fold(messages, sid, nil, fold_opts) do
+            {:ok, fold} ->
+              candidate = %{
+                prefix_hash: prefix_hash(messages, length(messages)),
+                source_count: length(messages),
+                compacted: fold.compacted,
+                tokens_before: fold.total_before,
+                tokens_after: fold.after_tokens,
+                overhead: fold.overhead,
+                kept: fold.kept,
+                build_ms: System.monotonic_time(:millisecond) - started,
+                created_at: System.monotonic_time(:millisecond)
+              }
+
+              ensure_precompute_table()
+              :ets.insert(@precompute_table, {{:candidate, key}, candidate})
+              reset_precompute_failures(sid)
+              :ok
+
+            {:error, reason, _started_at} ->
+              failures = record_precompute_failure(sid)
+
+              Logger.warning(
+                "[proactive_compaction] background precompute failed " <>
+                  "(#{failures}/#{max_precompute_failures()}): #{inspect(reason)}"
+              )
+
+              :error
+
+            :noop ->
+              :ok
+          end
+        rescue
+          e ->
+            record_precompute_failure(sid)
+            Logger.debug("[proactive_compaction] precompute crashed: #{inspect(e)}")
+            :error
+        after
+          safe_delete_precompute({:inflight, key})
+        end
+      end
+
+      case Process.whereis(OptimalSystemAgent.TaskSupervisor) do
+        pid when is_pid(pid) ->
+          Task.Supervisor.start_child(OptimalSystemAgent.TaskSupervisor, run)
+
+        _ ->
+          spawn(run)
+      end
+
+      :ok
+    end
+  end
+
+  @doc """
+  Take the precomputed candidate for `state` if one is ready and still valid.
+
+  Returns `{:ok, %{messages, changed?, tokens_before, tokens_after, overhead,
+  build_ms}}` or `:miss` (no candidate, expired, or the message prefix changed
+  since it was built — in which case the caller falls back to a synchronous
+  compaction). Applies the compaction side effects (events, hooks, epoch bump)
+  only on a real apply.
+  """
+  @spec take_precomputed(map()) :: {:ok, map()} | :miss
+  def take_precomputed(state) do
+    sid = session_of(state)
+    key = precompute_id(sid)
+
+    case lookup_candidate(key) do
+      nil ->
+        :miss
+
+      candidate ->
+        safe_delete_precompute({:candidate, key})
+        messages = Map.get(state, :messages, [])
+
+        cond do
+          expired?(candidate) ->
+            :miss
+
+          not valid_candidate?(candidate, messages) ->
+            :miss
+
+          true ->
+            new_messages = candidate.compacted ++ Enum.drop(messages, candidate.source_count)
+            changed? = new_messages != messages
+
+            if changed? do
+              apply_precomputed_side_effects(
+                sid,
+                candidate,
+                length(messages),
+                length(new_messages)
+              )
+            end
+
+            {:ok,
+             %{
+               messages: new_messages,
+               changed?: changed?,
+               tokens_before: candidate.tokens_before,
+               tokens_after: candidate.tokens_after,
+               overhead: candidate.overhead,
+               build_ms: candidate.build_ms
+             }}
+        end
+    end
   end
 
   @doc """
@@ -356,123 +545,16 @@ defmodule OptimalSystemAgent.Agent.Loop.ProactiveCompaction do
             # again for the rest of the session.
             Flush.reset_cycle(session_id)
 
-            # Mechanical, zero-LLM-call shrink of the kept-verbatim tail itself
-            # (build-plan item 2): stale tool-result CONTENT - everywhere in
-            # `recent` except the last `@stale_tool_keep_turns` turns - is
-            # replaced with a one-line stub carrying a handle
-            # (`expand_output`/`file_read`) to the full output, which
-            # `Agent.Loop.ContextReduce.clear_stale_tool_results/2` already
-            # persists before stubbing. This is what made the incident's "kept
-            # 61 recent verbatim" mean 61 messages of, among other things, full
-            # tool output rather than 61 messages most of which are a one-line
-            # pointer to it.
-            #
-            # `batch_size: 1` (opencode's cache-safety gate, normally 5): this
-            # module's caller just rewrote the head of history with a fresh
-            # summary, so the cached prefix is already broken for this pass -
-            # there is no additional cache cost to pay by also clearing
-            # everything eligible right now instead of waiting for a batch to
-            # accumulate.
-            recent =
-              recent
-              |> ContextReduce.clear_stale_tool_results(
-                keep_recent_turns: @stale_tool_keep_turns,
-                batch_size: 1,
-                session_id: session_id
+            fold =
+              assemble_compacted(
+                messages,
+                older,
+                recent,
+                summary,
+                session_id,
+                total_before,
+                overhead
               )
-              |> elem(0)
-
-            # `role: "user"`, NOT `role: "system"`.
-            #
-            # This message leads the rebuilt conversation, and `Context.build/1`
-            # prepends the real system prompt in front of it. Anthropic's
-            # `split_system/2` takes the *consecutive leading run* of system
-            # messages and absorbs it into the system-prompt block array — which
-            # sits AFTER both cache breakpoints. A `role: "system"` boundary
-            # therefore rode into the uncached region, so a multi-thousand-token
-            # summary plus up to 50k characters of re-injected file bodies were
-            # re-sent uncached on every request until the next compaction: the
-            # single largest recurring cost in a busy turn.
-            #
-            # Sending it as a user turn is also what already happened to every
-            # NON-leading system message on this path — `split_system/2` demotes
-            # them. This just stops the position from deciding it.
-            summary_msg = %{role: "user", content: compact_boundary_content(summary)}
-
-            restore =
-              case CompactRestore.build_restore_message(session_id) do
-                nil -> []
-                msg -> [clamp_restore_message(msg, restore_max_tokens())]
-              end
-
-            # Still-in-flight work (grok `reminder.rs` parity). `Compactor`'s
-            # pipeline has appended this since it landed; THIS path — the
-            # threshold-triggered mid-turn fold, i.e. the one that actually runs
-            # during long autonomous work — never did, though this module's own
-            # `continuation_message/1` docs describe the two composing. So the
-            # fold that happens while background shells are running and
-            # sub-agents are out erased exactly the state a continuation needs:
-            # what is still running, and what tool to poll it with.
-            #
-            # Ordered restore-then-reminder, matching those docs: the reminder
-            # is the `role: "system"` statement of *what* is active, and the
-            # continuation turn injected later by `ReactLoop` is the `role:
-            # "user"` instruction to act on it.
-            reminder =
-              case CompactionSafety.build_reminder_message(session_id, recent) do
-                nil -> []
-                msg -> [msg]
-              end
-
-            # A compaction that cannot reduce must not be applied, and must not
-            # report a tick.
-            #
-            # The fold proper is `[summary | recent]`. The two blocks above are
-            # ADVISORY — they are appended on the strength of the summarizer
-            # having succeeded, not on the strength of anything having been
-            # removed — so on an already-small conversation they can cost more
-            # than the fold reclaims. `Compactor.run_pipeline/6` has carried
-            # exactly this guard since the same defect was measured there
-            # ("reclaimed nothing … returning history unchanged", plus the
-            # keep-the-work/drop-the-injections fallback); this path never grew
-            # one, which is why the run reported live as
-            #
-            #     ✓ Compacted ~4.1k → ~7.8k tokens
-            #
-            # could spend 70 seconds enlarging the conversation and still print
-            # a success tick.
-            #
-            # Ordered exactly like the pipeline's: prefer the full result, fall
-            # back to dropping the advisory blocks rather than dropping the
-            # summarization work already paid for, and only when even the bare
-            # fold cannot beat the original does the pass decline outright.
-            core = [summary_msg | recent]
-            with_injections = [summary_msg | restore ++ reminder] ++ recent
-
-            # `overhead` (system prompt + tool schemas) is added back so these
-            # are in the same unit as `total_before` - see
-            # `Agent.Compactor.total_and_overhead/2`. It is a constant across
-            # this pass, so the `< total_before` comparisons below are exactly
-            # as before (the same constant on both sides of each), but the
-            # REPORTED `after_tokens` now includes it instead of silently
-            # dropping it.
-            full_tokens = overhead + Compactor.estimate_tokens(with_injections)
-            core_tokens = overhead + Compactor.estimate_tokens(core)
-
-            {compacted, after_tokens, kept} =
-              cond do
-                full_tokens < total_before -> {with_injections, full_tokens, :full}
-                core_tokens < total_before -> {core, core_tokens, :fold_only}
-                true -> {messages, total_before, :declined}
-              end
-
-            if kept == :declined do
-              Logger.info(
-                "[proactive_compaction] fold reclaimed nothing " <>
-                  "(#{total_before} tokens before, #{core_tokens} after the bare fold) — " <>
-                  "returning history unchanged"
-              )
-            end
 
             # `session_id` is additive (no existing consumer read it) — it is
             # what lets a `:post_compact` handler flush THIS session's
@@ -483,29 +565,34 @@ defmodule OptimalSystemAgent.Agent.Loop.ProactiveCompaction do
               strategy: :proactive,
               session_id: session_id,
               tokens_before: total_before,
-              tokens_after: after_tokens,
-              tokens_saved: total_before - after_tokens
+              tokens_after: fold.after_tokens,
+              tokens_saved: total_before - fold.after_tokens
             })
 
-            emit_event(length(messages), length(compacted), total_before, after_tokens)
+            emit_event(
+              length(messages),
+              length(fold.compacted),
+              total_before,
+              fold.after_tokens
+            )
 
             CompactionEvents.completed(session_id,
               tokens_before: total_before,
-              tokens_after: after_tokens,
+              tokens_after: fold.after_tokens,
               messages_before: length(messages),
-              messages_after: length(compacted),
+              messages_after: length(fold.compacted),
               duration_ms: System.monotonic_time(:millisecond) - started_at
             )
 
-            if kept != :declined do
+            if fold.kept != :declined do
               Logger.info(
                 "[proactive_compaction] folded #{length(older)} older messages into 1 summary " <>
-                  "(~#{total_before} → ~#{after_tokens} tokens; " <>
-                  "kept #{length(recent)} recent verbatim, injections=#{kept})"
+                  "(~#{total_before} → ~#{fold.after_tokens} tokens; " <>
+                  "kept #{length(recent)} recent verbatim, injections=#{fold.kept})"
               )
             end
 
-            compacted
+            fold.compacted
 
           {:error, reason} ->
             # The running indicator must not just vanish — a disappearing
@@ -535,6 +622,93 @@ defmodule OptimalSystemAgent.Agent.Loop.ProactiveCompaction do
   end
 
   def compact(messages, _session_id, _instructions, _trigger, _opts), do: messages
+
+  # Assemble the post-summary message list: boundary summary + restore +
+  # in-flight reminder + reload manifest + recent tail, guarded so a fold that
+  # cannot reduce is declined. Shared by the synchronous path and the
+  # background precompute candidate builder.
+  defp assemble_compacted(messages, older, recent, summary, session_id, total_before, overhead) do
+    # Mechanical, zero-LLM-call shrink of the kept-verbatim tail itself
+    # (build-plan item 2): stale tool-result CONTENT - everywhere in `recent`
+    # except the last `@stale_tool_keep_turns` turns - is replaced with a
+    # one-line stub carrying a handle (`expand_output`/`file_read`) to the
+    # full output. `batch_size: 1` (opencode's cache-safety gate, normally 5):
+    # this module's caller just rewrote the head of history with a fresh
+    # summary, so the cached prefix is already broken for this pass.
+    recent =
+      recent
+      |> ContextReduce.clear_stale_tool_results(
+        keep_recent_turns: @stale_tool_keep_turns,
+        batch_size: 1,
+        session_id: session_id
+      )
+      |> elem(0)
+
+    # `role: "user"`, NOT `role: "system"` — see the module's compaction notes:
+    # a leading system message is absorbed into Anthropic's system-prompt block
+    # array, which sits after the cache breakpoints and would re-bill the
+    # summary uncached on every request.
+    summary_msg = %{role: "user", content: compact_boundary_content(summary)}
+
+    restore =
+      case CompactRestore.build_restore_message(session_id) do
+        nil -> []
+        msg -> [clamp_restore_message(msg, restore_max_tokens())]
+      end
+
+    # Still-in-flight work (grok `reminder.rs` parity).
+    reminder =
+      case CompactionSafety.build_reminder_message(session_id, recent) do
+        nil -> []
+        msg -> [msg]
+      end
+
+    # Post-compaction reload manifest (CC/Qwen/Kiro parity): a compact block
+    # naming the instructions, active skills, open plan items and recent files
+    # the model should re-attach if the fold dropped them.
+    manifest =
+      case CompactionReload.build_manifest_message(session_id) do
+        nil -> []
+        msg -> [msg]
+      end
+
+    core = [summary_msg | recent]
+    no_manifest = [summary_msg | restore ++ reminder] ++ recent
+    with_injections = [summary_msg | restore ++ reminder ++ manifest] ++ recent
+
+    # `overhead` (system prompt + tool schemas) is added back so these are in
+    # the same unit as `total_before` - see
+    # `Agent.Compactor.total_and_overhead/2`. It is a constant across this pass.
+    full_tokens = overhead + Compactor.estimate_tokens(with_injections)
+    no_manifest_tokens = overhead + Compactor.estimate_tokens(no_manifest)
+    core_tokens = overhead + Compactor.estimate_tokens(core)
+
+    {compacted, after_tokens, kept} =
+      cond do
+        full_tokens < total_before -> {with_injections, full_tokens, :full}
+        no_manifest_tokens < total_before -> {no_manifest, no_manifest_tokens, :fold_only}
+        core_tokens < total_before -> {core, core_tokens, :fold_only}
+        true -> {messages, total_before, :declined}
+      end
+
+    if kept == :declined do
+      Logger.info(
+        "[proactive_compaction] fold reclaimed nothing " <>
+          "(#{total_before} tokens before, #{core_tokens} after the bare fold) — " <>
+          "returning history unchanged"
+      )
+    end
+
+    %{
+      compacted: compacted,
+      after_tokens: after_tokens,
+      total_before: total_before,
+      overhead: overhead,
+      kept: kept,
+      older_count: length(older),
+      recent_count: length(recent)
+    }
+  end
 
   defp restore_compact_session_id(nil), do: Process.delete(:osa_compact_session_id)
   defp restore_compact_session_id(prior), do: Process.put(:osa_compact_session_id, prior)
@@ -1323,6 +1497,7 @@ defmodule OptimalSystemAgent.Agent.Loop.ProactiveCompaction do
 
   @doc false
   def reset_failures(session_id) do
+    safe_delete_precompute({:failures, precompute_id(session_id)})
     :ets.delete(:osa_compactor_state, breaker_key(session_id))
     :ets.delete(:osa_compactor_state, opened_at_key(session_id))
     :ok
@@ -1358,5 +1533,250 @@ defmodule OptimalSystemAgent.Agent.Loop.ProactiveCompaction do
       n when is_integer(n) and n >= 0 -> n
       _ -> @default_min_older_tokens
     end
+  end
+
+  # ── Background precompute helpers ──────────────────────────────────────
+
+  # Build a fold without announcing it: same summarizer, same fold assembly,
+  # no started/completed events, no Flush.reset_cycle, no breaker update. The
+  # caller stores the candidate and applies side effects only when it is used.
+  defp build_fold(messages, session_id, instructions, opts) do
+    announce? = Keyword.get(opts, :announce, true)
+    {older, recent} = split_recent(messages, Keyword.get(opts, :context_window))
+    older_tokens = Compactor.estimate_tokens(older)
+
+    {total_before, overhead} =
+      AgentCompactor.total_and_overhead(messages, Keyword.get(opts, :known_tokens))
+
+    cond do
+      older == [] ->
+        :noop
+
+      older_tokens < min_older_tokens() ->
+        :noop
+
+      true ->
+        if announce? do
+          fire_compact_hook(:pre_compact, %{
+            phase: :pre,
+            strategy: :proactive,
+            tokens_before: total_before
+          })
+
+          CompactionEvents.started(session_id, Keyword.get(opts, :trigger, :auto), total_before)
+        end
+
+        started_at = System.monotonic_time(:millisecond)
+        prior_compact_sid = Process.get(:osa_compact_session_id)
+        if is_binary(session_id), do: Process.put(:osa_compact_session_id, session_id)
+
+        result = summarize_with_retries(older, @summary_retries, instructions)
+
+        restore_compact_session_id(prior_compact_sid)
+
+        case result do
+          {:ok, summary} ->
+            fold =
+              assemble_compacted(
+                messages,
+                older,
+                recent,
+                summary,
+                session_id,
+                total_before,
+                overhead
+              )
+              |> Map.put(:started_at, started_at)
+
+            {:ok, fold}
+
+          {:error, reason} ->
+            {:error, reason, started_at}
+        end
+    end
+  end
+
+  defp apply_precomputed_side_effects(sid, candidate, before_count, after_count) do
+    Flush.reset_cycle(sid)
+    reset_failures(sid)
+
+    fire_compact_hook(:post_compact, %{
+      phase: :post,
+      strategy: :proactive_precomputed,
+      session_id: sid,
+      tokens_before: candidate.tokens_before,
+      tokens_after: candidate.tokens_after,
+      tokens_saved: candidate.tokens_before - candidate.tokens_after
+    })
+
+    emit_event(before_count, after_count, candidate.tokens_before, candidate.tokens_after)
+
+    CompactionEvents.completed(sid,
+      tokens_before: candidate.tokens_before,
+      tokens_after: candidate.tokens_after,
+      messages_before: before_count,
+      messages_after: after_count,
+      duration_ms: candidate.build_ms
+    )
+
+    Logger.info(
+      "[proactive_compaction] applied background precomputed fold " <>
+        "(~#{candidate.tokens_before} → ~#{candidate.tokens_after} tokens; " <>
+        "built in #{candidate.build_ms}ms)"
+    )
+  end
+
+  defp ensure_precompute_table do
+    case :ets.whereis(@precompute_table) do
+      :undefined ->
+        try do
+          :ets.new(@precompute_table, [:named_table, :public, :set, read_concurrency: true])
+        rescue
+          ArgumentError -> :ok
+        end
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp safe_delete_precompute(key) do
+    if :ets.whereis(@precompute_table) != :undefined do
+      :ets.delete(@precompute_table, key)
+    end
+
+    :ok
+  rescue
+    _ -> :ok
+  end
+
+  defp lookup_candidate(key) do
+    ensure_precompute_table()
+
+    case :ets.lookup(@precompute_table, {:candidate, key}) do
+      [{_, candidate}] -> candidate
+      _ -> nil
+    end
+  rescue
+    _ -> nil
+  end
+
+  defp precompute_id(sid) do
+    case breaker_key(sid) do
+      {:compact_failures, id} -> id
+    end
+  end
+
+  defp precompute_inflight?(sid) do
+    ensure_precompute_table()
+
+    case :ets.lookup(@precompute_table, {:inflight, precompute_id(sid)}) do
+      [{_, started}] when is_integer(started) ->
+        System.monotonic_time(:millisecond) - started < 300_000
+
+      _ ->
+        false
+    end
+  rescue
+    _ -> false
+  end
+
+  defp candidate_present?(sid) do
+    ensure_precompute_table()
+
+    case :ets.lookup(@precompute_table, {:candidate, precompute_id(sid)}) do
+      [_] -> true
+      _ -> false
+    end
+  rescue
+    _ -> false
+  end
+
+  defp precompute_failures(sid) do
+    ensure_precompute_table()
+
+    case :ets.lookup(@precompute_table, {:failures, precompute_id(sid)}) do
+      [{_, n}] when is_integer(n) -> n
+      _ -> 0
+    end
+  rescue
+    _ -> 0
+  end
+
+  @doc false
+  def record_precompute_failure(sid) do
+    ensure_precompute_table()
+    key = {:failures, precompute_id(sid)}
+    :ets.update_counter(@precompute_table, key, {2, 1}, {key, 0})
+  rescue
+    _ -> 0
+  end
+
+  @doc false
+  def reset_precompute_failures(sid) do
+    safe_delete_precompute({:failures, precompute_id(sid)})
+  end
+
+  @doc false
+  @spec precompute_ready?(term()) :: boolean()
+  def precompute_ready?(sid), do: candidate_present?(sid)
+
+  @doc "Drop any precomputed candidate/in-flight/failure state for `sid` (test seam)."
+  @spec clear_precompute(term()) :: :ok
+  def clear_precompute(sid) do
+    key = precompute_id(sid)
+    safe_delete_precompute({:candidate, key})
+    safe_delete_precompute({:inflight, key})
+    safe_delete_precompute({:failures, key})
+    :ok
+  end
+
+  defp prefix_hash(messages, count), do: :erlang.phash2(Enum.take(messages, count))
+
+  defp valid_candidate?(candidate, messages) do
+    length(messages) >= candidate.source_count and
+      prefix_hash(messages, candidate.source_count) == candidate.prefix_hash
+  end
+
+  defp expired?(candidate) do
+    System.monotonic_time(:millisecond) - Map.get(candidate, :created_at, 0) > precompute_ttl_ms()
+  end
+
+  defp precompute_ttl_ms do
+    case Application.get_env(
+           :optimal_system_agent,
+           :compaction_precompute_ttl_ms,
+           @default_precompute_ttl_ms
+         ) do
+      n when is_integer(n) and n > 0 -> n
+      _ -> @default_precompute_ttl_ms
+    end
+  end
+
+  defp precompute_ratio do
+    case Application.get_env(
+           :optimal_system_agent,
+           :compaction_precompute_ratio,
+           @default_precompute_ratio
+         ) do
+      f when is_float(f) and f > 0.0 and f < 1.0 -> f
+      n when is_integer(n) and n > 0 and n < 100 -> n / 100
+      _ -> @default_precompute_ratio
+    end
+  end
+
+  defp max_precompute_failures do
+    case Application.get_env(
+           :optimal_system_agent,
+           :compaction_precompute_max_failures,
+           @default_precompute_max_failures
+         ) do
+      n when is_integer(n) and n > 0 -> n
+      _ -> @default_precompute_max_failures
+    end
+  end
+
+  defp precompute_enabled? do
+    Application.get_env(:optimal_system_agent, :proactive_compaction_precompute, false) == true
   end
 end

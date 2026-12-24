@@ -244,6 +244,73 @@ defmodule OptimalSystemAgent.Agent.Effort do
   """
   def temperature, do: get(current()).temperature
 
+  # Named presets for common turn shapes. Computer-use presets pair a fast,
+  # low-reasoning motor with the slim 6-tool profile; the planner preset keeps
+  # full depth for the strong model's planning steps.
+  @presets %{
+    quick: %{
+      effort: :fast,
+      reasoning_effort: "low",
+      thinking_budget: 0,
+      tool_profile: :full
+    },
+    balanced: %{
+      effort: :medium,
+      reasoning_effort: "medium",
+      thinking_budget: 5_000,
+      tool_profile: :full
+    },
+    deep: %{
+      effort: :high,
+      reasoning_effort: "high",
+      thinking_budget: 10_000,
+      tool_profile: :full
+    },
+    computer_use_quick: %{
+      effort: :fast,
+      reasoning_effort: "low",
+      thinking_budget: 0,
+      tool_profile: :computer_use
+    },
+    computer_use_planner: %{
+      effort: :high,
+      reasoning_effort: "high",
+      thinking_budget: 10_000,
+      tool_profile: :computer_use
+    }
+  }
+
+  @doc "Named effort presets (turn-shape presets)."
+  def presets, do: @presets
+
+  @doc """
+  Look up an effort preset by name (atom or string), or nil when unknown.
+
+  Presets: `:quick`, `:balanced`, `:deep`, `:computer_use_quick`,
+  `:computer_use_planner`.
+  """
+  def preset(name) when is_atom(name), do: Map.get(@presets, name)
+
+  def preset(name) when is_binary(name) do
+    name
+    |> String.trim()
+    |> String.downcase()
+    |> then(fn
+      "quick" -> :quick
+      "balanced" -> :balanced
+      "deep" -> :deep
+      "computer_use_quick" -> :computer_use_quick
+      "computer_use_planner" -> :computer_use_planner
+      _ -> nil
+    end)
+    |> case do
+      nil -> nil
+      atom -> Map.get(@presets, atom)
+    end
+  end
+
+  def preset(_), do: nil
+
   @doc "Check if fast mode is active (effort == :fast)."
   def fast_mode?, do: current() == :fast
 

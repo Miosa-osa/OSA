@@ -4,9 +4,14 @@ defmodule OptimalSystemAgent.Tools.Builtins.Browser do
 
   Two modes:
   1. **Playwright mode** — persistent headless browser via Port (Node.js + Playwright).
-     Supports navigate, get_text, get_html, screenshot, click, type, evaluate, close.
-  2. **HTTP fallback** — uses :httpc for navigate/get_text/get_html when Playwright
-     is unavailable. Always works with zero external dependencies.
+     Supports navigate, snapshot, find, get_text, get_html, screenshot, click, type,
+     evaluate, close.
+  2. **HTTP fallback** — uses :httpc/Req for navigate/snapshot/find/get_text/get_html
+     when Playwright is unavailable. Always works with zero external dependencies.
+
+  Snapshot-first by default: `snapshot` returns a compact accessibility/DOM tree with
+  stable element refs (`[e3] button "Sign in"`) and `find` searches it by text, so the
+  model reads tokens instead of images. `screenshot` is opt-in for canvas/visual checks.
 
   The Playwright browser process is managed by `BrowserServer` (GenServer) which
   starts lazily on first use and auto-closes after 5 minutes of inactivity.
@@ -15,19 +20,26 @@ defmodule OptimalSystemAgent.Tools.Builtins.Browser do
   @behaviour MiosaTools.Behaviour
 
   alias OptimalSystemAgent.Tools.Builtins.Browser.Server, as: BrowserServer
+  alias OptimalSystemAgent.Tools.Builtins.Browser.Snapshot
 
-  @valid_actions ~w(navigate get_text get_html screenshot click type evaluate close)
+  @valid_actions ~w(navigate snapshot find get_text get_html screenshot click type evaluate close)
 
   @max_body_bytes 50_000
   @timeout_ms 15_000
+  @default_depth 50
+  @default_max_chars 3000
+  @cache_table :osa_browser_snapshot_cache
 
   @impl true
   def name, do: "browser"
 
   @impl true
   def description do
-    "Control a headless browser for web automation — navigate, get page content, screenshot, " <>
-      "interact with elements. Falls back to HTTP fetch when headless browser unavailable."
+    "Control a headless browser for web automation. Default to the compact DOM snapshot " <>
+      "(refs like [e3] button \"Sign in\") and `find` to locate elements by text; take " <>
+      "screenshots only when the snapshot is insufficient. Supports navigate, snapshot, find, " <>
+      "get_text, get_html, screenshot, click, type, evaluate, close. Falls back to HTTP " <>
+      "fetch when a headless browser is unavailable."
   end
 
   @impl true
@@ -39,17 +51,21 @@ defmodule OptimalSystemAgent.Tools.Builtins.Browser do
           "type" => "string",
           "enum" => @valid_actions,
           "description" =>
-            "Action to perform: navigate (go to URL), get_text (extract visible text), " <>
-              "get_html (get page HTML), screenshot (capture page as PNG), click (click element), " <>
+            "Action to perform: navigate (go to URL and return a compact snapshot), " <>
+              "snapshot (accessibility/DOM snapshot with refs), find (search snapshot by text), " <>
+              "get_text (extract visible text), get_html (get page HTML), " <>
+              "screenshot (capture page as PNG — opt-in), click (click element), " <>
               "type (fill input), evaluate (run JavaScript), close (close browser)"
         },
         "url" => %{
           "type" => "string",
-          "description" => "URL to navigate to (required for navigate action)"
+          "description" =>
+            "URL to navigate to (required for navigate; optional for snapshot/find)"
         },
         "selector" => %{
           "type" => "string",
-          "description" => "CSS selector for targeting elements (click, type, get_text, get_html)"
+          "description" =>
+            "CSS selector or element ref (e.g. e3) for click, type, get_text, get_html"
         },
         "text" => %{
           "type" => "string",
@@ -59,6 +75,29 @@ defmodule OptimalSystemAgent.Tools.Builtins.Browser do
           "type" => "string",
           "description" =>
             "JavaScript code to evaluate in the page context (required for evaluate action)"
+        },
+        "query" => %{
+          "type" => "string",
+          "description" => "Text to search for in the snapshot (required for find action)"
+        },
+        "depth" => %{
+          "type" => "integer",
+          "description" =>
+            "Maximum DOM depth to include in a snapshot (default #{@default_depth})"
+        },
+        "max_chars" => %{
+          "type" => "integer",
+          "description" =>
+            "Cap snapshot output at roughly this many characters (default #{@default_max_chars}); " <>
+              "keeps the top 80% and last 20% of lines"
+        },
+        "boxes" => %{
+          "type" => "boolean",
+          "description" => "Include element geometry as box=x,y,w,h when available"
+        },
+        "role" => %{
+          "type" => "string",
+          "description" => "Optional role filter for find (e.g. button, link, textbox)"
         }
       },
       "required" => ["action"]
@@ -143,7 +182,34 @@ defmodule OptimalSystemAgent.Tools.Builtins.Browser do
       else: :ok
   end
 
+  defp validate_params("snapshot", params) do
+    with :ok <- validate_optional_int(params["depth"], 0, 100, "depth"),
+         :ok <- validate_optional_int(params["max_chars"], 1, 100_000, "max_chars") do
+      :ok
+    end
+  end
+
+  defp validate_params("find", params) do
+    query = params["query"] || params["text"]
+
+    cond do
+      not is_binary(query) or String.trim(query) == "" ->
+        {:error, "Missing required parameter: query"}
+
+      true ->
+        validate_params("snapshot", params)
+    end
+  end
+
   defp validate_params(_action, _params), do: :ok
+
+  defp validate_optional_int(nil, _min, _max, _name), do: :ok
+
+  defp validate_optional_int(v, min, max, name) when is_integer(v) do
+    if v >= min and v <= max, do: :ok, else: {:error, "#{name} must be between #{min} and #{max}"}
+  end
+
+  defp validate_optional_int(_v, _min, _max, name), do: {:error, "#{name} must be an integer"}
 
   # ---------------------------------------------------------------------------
   # Playwright mode — delegate to BrowserServer GenServer
@@ -161,6 +227,11 @@ defmodule OptimalSystemAgent.Tools.Builtins.Browser do
       |> maybe_put("selector", params["selector"])
       |> maybe_put("text", params["text"])
       |> maybe_put("script", params["script"])
+      |> maybe_put("query", params["query"])
+      |> maybe_put("depth", params["depth"])
+      |> maybe_put("max_chars", params["max_chars"])
+      |> maybe_put("boxes", params["boxes"])
+      |> maybe_put("role", params["role"])
 
     case BrowserServer.send_command(command) do
       {:ok, result} ->
@@ -217,6 +288,12 @@ defmodule OptimalSystemAgent.Tools.Builtins.Browser do
       "navigate" ->
         fallback_navigate(params)
 
+      "snapshot" ->
+        fallback_snapshot(params)
+
+      "find" ->
+        fallback_find(params)
+
       "get_text" ->
         fallback_get_text(params)
 
@@ -231,12 +308,11 @@ defmodule OptimalSystemAgent.Tools.Builtins.Browser do
     end
   end
 
-  defp fallback_navigate(%{"url" => url}) when is_binary(url) and url != "" do
+  defp fallback_navigate(%{"url" => url} = params) when is_binary(url) and url != "" do
     case fetch_url(url) do
       {:ok, body} ->
-        title = extract_title(body)
-        text = strip_html(body)
-        {:ok, "Navigated to #{url} — title: #{title}\n\n#{text}"}
+        {:ok, text} = snapshot_from_html(url, body, params)
+        {:ok, text}
 
       {:error, reason} ->
         {:error, reason}
@@ -244,6 +320,155 @@ defmodule OptimalSystemAgent.Tools.Builtins.Browser do
   end
 
   defp fallback_navigate(_), do: {:error, "Missing required parameter: url"}
+
+  defp fallback_snapshot(params) do
+    url = params["url"]
+
+    cond do
+      is_binary(url) and url != "" ->
+        case fetch_url(url) do
+          {:ok, body} -> snapshot_from_html(url, body, params)
+          {:error, reason} -> {:error, reason}
+        end
+
+      cached_url = last_url() ->
+        case get_cache(cached_url) do
+          nil -> {:error, "No cached snapshot; pass url"}
+          snapshot -> {:ok, Snapshot.format(snapshot, format_opts(params, nil))}
+        end
+
+      true ->
+        {:error,
+         "snapshot in fallback mode requires a url parameter (no persistent browser state)"}
+    end
+  end
+
+  defp fallback_find(params) do
+    query = params["query"] || params["text"]
+    url = params["url"]
+
+    snapshot_result =
+      cond do
+        is_binary(url) and url != "" ->
+          case fetch_url(url) do
+            {:ok, body} ->
+              snapshot = build_snapshot(url, body, params)
+              put_cache(url, snapshot)
+              {:ok, snapshot}
+
+            {:error, reason} ->
+              {:error, reason}
+          end
+
+        cached_url = last_url() ->
+          case get_cache(cached_url) do
+            nil -> {:error, "No cached snapshot; pass url"}
+            snapshot -> {:ok, snapshot}
+          end
+
+        true ->
+          {:error, "find in fallback mode requires a url parameter (no persistent browser state)"}
+      end
+
+    case snapshot_result do
+      {:ok, snapshot} ->
+        {:ok, Snapshot.format_find(snapshot, query, format_opts(params, nil))}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp snapshot_from_html(url, body, params) do
+    snapshot = build_snapshot(url, body, params)
+    previous_refs = previous_refs(url)
+    put_cache(url, snapshot)
+    {:ok, Snapshot.format(snapshot, format_opts(params, previous_refs))}
+  end
+
+  defp build_snapshot(url, body, params) do
+    Snapshot.parse(body, url: url, depth: int_param(params["depth"], @default_depth))
+  end
+
+  defp format_opts(params, previous_refs) do
+    [
+      max_chars: int_param(params["max_chars"], @default_max_chars),
+      boxes: params["boxes"] == true,
+      previous_refs: previous_refs
+    ]
+  end
+
+  defp previous_refs(url) do
+    case get_cache(url) do
+      %{refs: refs} -> MapSet.new(Map.keys(refs))
+      _ -> nil
+    end
+  end
+
+  defp int_param(v, _default) when is_integer(v), do: v
+  defp int_param(_v, default), do: default
+
+  # ── Snapshot cache (fallback mode has no persistent browser) ────────
+
+  @doc false
+  def clear_snapshot_cache do
+    ensure_cache()
+
+    try do
+      :ets.delete_all_objects(@cache_table)
+    rescue
+      _ -> :ok
+    end
+
+    :ok
+  end
+
+  defp ensure_cache do
+    case :ets.whereis(@cache_table) do
+      :undefined ->
+        try do
+          :ets.new(@cache_table, [:named_table, :public, :set])
+        rescue
+          ArgumentError -> :ok
+        end
+
+        :ok
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp put_cache(url, snapshot) do
+    ensure_cache()
+    :ets.insert(@cache_table, {:last, url})
+    :ets.insert(@cache_table, {{:url, url}, snapshot})
+    :ok
+  rescue
+    _ -> :ok
+  end
+
+  defp get_cache(url) do
+    ensure_cache()
+
+    case :ets.lookup(@cache_table, {:url, url}) do
+      [{_, snapshot}] -> snapshot
+      _ -> nil
+    end
+  rescue
+    _ -> nil
+  end
+
+  defp last_url do
+    ensure_cache()
+
+    case :ets.lookup(@cache_table, :last) do
+      [{:last, url}] -> url
+      _ -> nil
+    end
+  rescue
+    _ -> nil
+  end
 
   defp fallback_get_text(params) do
     url = params["url"]
@@ -302,19 +527,29 @@ defmodule OptimalSystemAgent.Tools.Builtins.Browser do
     if not valid_url?(url) do
       {:error, "Invalid URL: #{url}"}
     else
-      case Req.get(url,
-             headers: [{"user-agent", "OSA/1.0 Browser Tool"}],
-             receive_timeout: @timeout_ms,
-             connect_options: [timeout: 5_000]
-           ) do
+      opts = [
+        headers: [{"user-agent", "OSA/1.0 Browser Tool"}],
+        receive_timeout: @timeout_ms,
+        connect_options: [timeout: 5_000]
+      ]
+
+      fetcher = Application.get_env(:optimal_system_agent, :browser_fetch, &Req.get/2)
+
+      case fetcher.(url, opts) do
         {:ok, %Req.Response{status: status, body: body}} when status in 200..299 ->
           {:ok, body |> to_string() |> String.slice(0, @max_body_bytes)}
 
         {:ok, %Req.Response{status: status}} ->
           {:error, "HTTP #{status} from #{url}"}
 
+        {:ok, body} when is_binary(body) ->
+          {:ok, String.slice(body, 0, @max_body_bytes)}
+
         {:error, reason} ->
           {:error, "Fetch failed: #{inspect(reason)}"}
+
+        other ->
+          {:error, "Fetch failed: #{inspect(other)}"}
       end
     end
   end
@@ -346,13 +581,6 @@ defmodule OptimalSystemAgent.Tools.Builtins.Browser do
   end
 
   defp strip_html(_), do: ""
-
-  defp extract_title(html) do
-    case Regex.run(~r/<title[^>]*>(.*?)<\/title>/is, html) do
-      [_, title] -> String.trim(title)
-      _ -> "(no title)"
-    end
-  end
 
   @doc false
   def extract_by_selector(html, selector) do

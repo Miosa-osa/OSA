@@ -16,6 +16,7 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
   alias OptimalSystemAgent.Providers.Resilience
   alias OptimalSystemAgent.Agent.Trajectory
   alias OptimalSystemAgent.Agent.Loop.ReasoningWatchdog
+  alias OptimalSystemAgent.Agent.Loop.DeltaCoalescer
   alias OptimalSystemAgent.Utils.Mojibake
 
   # If no streaming token arrives for this long, the connection is treated as
@@ -45,6 +46,16 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
   # an explicit per-request `:idle_timeout` still wins.
   @cloud_reasoning_idle_timeout_ms 120_000
 
+  # Interactive/fast turns (SP-7): a `:fast`-effort turn (interactive chat or a
+  # tool-loop continuation) is a short request. Waiting 5 minutes on a silent
+  # socket makes the UI feel wedged; 60 s of true silence is already conclusive
+  # on a fast model. Long-running agents at higher effort keep the 5-minute
+  # default. Explicit per-request `:idle_timeout` still wins.
+  @interactive_idle_timeout_ms 60_000
+
+  # Same idea for the provider HTTP receive timeout on interactive turns.
+  @interactive_receive_timeout_ms 60_000
+
   defp idle_timeout_ms do
     Application.get_env(
       :optimal_system_agent,
@@ -53,22 +64,74 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
     )
   end
 
+  defp interactive_idle_timeout_ms do
+    Application.get_env(
+      :optimal_system_agent,
+      :llm_stream_interactive_idle_timeout_ms,
+      @interactive_idle_timeout_ms
+    )
+  end
+
+  @doc """
+  True when the caller opted this request into the interactive/fast profile via
+  `:retry_profile => :interactive`, `:interactive? => true`, or `:effort => :fast`.
+
+  The ambient `Agent.Effort` is deliberately not consulted: it drops to `:fast`
+  for every tool-loop continuation, and a 60 s idle limit there kills local
+  models that are still reading a large tool result.
+  """
+  @spec interactive_request?(keyword()) :: boolean()
+  def interactive_request?(opts) when is_list(opts) do
+    Keyword.get(opts, :retry_profile) == :interactive or
+      Keyword.get(opts, :interactive?, false) == true or
+      Keyword.get(opts, :effort) in [:fast, "fast"]
+  end
+
+  def interactive_request?(_), do: false
+
+  # Tag the request with its retry profile + receive timeout so the provider
+  # layer (`Resilience`, `Anthropic`, `OpenAICompat`, `Ollama`) agrees with the
+  # idle watchdog about how patient this turn should be.
+  @doc false
+  def maybe_put_request_profile(opts) do
+    if interactive_request?(opts) do
+      opts
+      |> Keyword.put_new(:retry_profile, :interactive)
+      |> Keyword.put_new(:receive_timeout, interactive_receive_timeout_ms())
+    else
+      opts
+    end
+  end
+
+  defp interactive_receive_timeout_ms do
+    case Application.get_env(:optimal_system_agent, :llm_interactive_receive_timeout_ms) do
+      n when is_integer(n) and n > 0 -> n
+      _ -> @interactive_receive_timeout_ms
+    end
+  end
+
   # The idle window for THIS request. An explicit per-request `:idle_timeout`
   # always wins; otherwise a cloud reasoning model (detected by the same
   # `:cloud`/`-cloud` tag convention `Registry.provider_for_model/1` uses) gets
   # the tighter `@cloud_reasoning_idle_timeout_ms`, floored against any lower
-  # configured default. Every other request keeps the configured default.
-  defp request_idle_timeout_ms(opts, model) do
+  # configured default. Interactive/fast turns get floored at
+  # `@interactive_idle_timeout_ms` (60 s). Every other request keeps the
+  # configured default.
+  @doc false
+  def request_idle_timeout_ms(opts, model) do
     case Keyword.fetch(opts, :idle_timeout) do
       {:ok, explicit} ->
         explicit
 
       :error ->
-        if OptimalSystemAgent.Providers.OllamaCloud.cloud_tag?(model) do
-          min(idle_timeout_ms(), @cloud_reasoning_idle_timeout_ms)
-        else
-          idle_timeout_ms()
-        end
+        base =
+          if OptimalSystemAgent.Providers.OllamaCloud.cloud_tag?(model) do
+            min(idle_timeout_ms(), @cloud_reasoning_idle_timeout_ms)
+          else
+            idle_timeout_ms()
+          end
+
+        if interactive_request?(opts), do: min(base, interactive_idle_timeout_ms()), else: base
     end
   end
 
@@ -331,7 +394,7 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
   # PubSub bridge the TUI reads. Factored out of the `:text_delta` callback arm
   # so the arm can skip it when the stateful mojibake repair held the whole
   # delta back as an incomplete sequence.
-  defp emit_text_delta(text, session_id, message_id, heartbeat) do
+  defp emit_text_delta(text, session_id, message_id, heartbeat, coalescer) do
     _ = heartbeat
 
     # One-way door: this byte is about to be on the user's screen. Past this
@@ -370,8 +433,19 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
     # streamed answer.
     maybe_observe_text(session_id, accumulated)
 
-    broadcast_text_delta(text, session_id, message_id)
+    case coalescer do
+      nil -> broadcast_text_delta(text, session_id, message_id)
+      pid -> DeltaCoalescer.push(pid, :text, text)
+    end
   end
+
+  @doc false
+  # Broadcast bridge for coalesced stream deltas (`DeltaCoalescer`).
+  def broadcast_stream_event(:text, session_id, message_id, text),
+    do: broadcast_text_delta(text, session_id, message_id)
+
+  def broadcast_stream_event(:thinking, session_id, _message_id, text),
+    do: broadcast_thinking_delta(session_id, text)
 
   @doc """
   Put a generation's answer text on screen after the fact — the other half of
@@ -388,7 +462,8 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
 
   def release_held_text(_session_id, _text), do: :ok
 
-  defp broadcast_text_delta(text, session_id, message_id) do
+  @doc false
+  def broadcast_text_delta(text, session_id, message_id) do
     Bus.emit(:system_event, %{
       event: :streaming_token,
       session_id: session_id,
@@ -503,11 +578,19 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
   # .env dumps, Authorization headers, key material. It lands in terminal
   # scrollback and in persisted session state, so it gets the same redaction
   # every other user-visible provider text gets.
-  defp emit_thinking_delta("", _session_id), do: :ok
+  defp emit_thinking_delta("", _session_id, _coalescer), do: :ok
 
-  defp emit_thinking_delta(text, session_id) do
+  defp emit_thinking_delta(text, session_id, coalescer) do
     text = Trajectory.redact(text)
 
+    case coalescer do
+      nil -> broadcast_thinking_delta(session_id, text)
+      pid -> DeltaCoalescer.push(pid, :thinking, text)
+    end
+  end
+
+  @doc false
+  def broadcast_thinking_delta(session_id, text) do
     Bus.emit(:system_event, %{
       event: :thinking_delta,
       session_id: session_id,
@@ -601,6 +684,7 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
     # `prompt_cache_key` sent to the server. Stable for the whole thread —
     # never regenerated per request.
     opts = maybe_put_session(opts, Map.get(state, :session_id))
+    opts = maybe_put_request_profile(opts)
     opts = OptimalSystemAgent.Agent.SubagentCloudPolicy.request_opts(opts, state)
 
     # TEMP measurement instrumentation (OSA_CONTEXT_TRACE=1). No-op when unset.
@@ -824,6 +908,11 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
     # a second one mid-answer.
     message_id = ensure_message_id(session_id)
 
+    # Coalesce per-delta Bus/PubSub broadcasts on a short window (SP-11).
+    # Internal accumulators (ETS partial buffer, provider accumulator, output
+    # one-way-door) stay per-delta; only the external broadcast is batched.
+    coalescer = DeltaCoalescer.start(session_id, message_id)
+
     # WS5 — reset this session's partial-text buffer for the new stream so an
     # interrupt persists only THIS stream's text.
     try do
@@ -887,7 +976,7 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
         # so we neither broadcast an empty token nor burn the retry budget on
         # output the user has not actually seen yet.
         if text != "" and not hold_text do
-          emit_text_delta(text, session_id, message_id, heartbeat)
+          emit_text_delta(text, session_id, message_id, heartbeat, coalescer)
           watchdog_observe(session_id, caller, :text, text)
         end
 
@@ -906,7 +995,7 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
             flushed = Mojibake.flush(carry)
 
             if flushed != "" and not hold_text,
-              do: emit_text_delta(flushed, session_id, message_id, heartbeat)
+              do: emit_text_delta(flushed, session_id, message_id, heartbeat, coalescer)
         end
 
         Process.delete({:moji_carry, session_id})
@@ -919,10 +1008,15 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
             :ok
 
           think_carry ->
-            think_carry |> Mojibake.flush() |> emit_thinking_delta(session_id)
+            think_carry |> Mojibake.flush() |> emit_thinking_delta(session_id, coalescer)
         end
 
         Process.delete({:moji_think_carry, session_id})
+
+        # Deliver everything coalesced before the terminal result leaves this
+        # callback, so the client always sees all text ahead of the answer/done
+        # events.
+        DeltaCoalescer.flush(coalescer)
 
         # Clear this stream's phase guards so a reused stream-task process starts
         # the next stream's phase machine clean (mirrors the moji-carry deletes).
@@ -995,7 +1089,7 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
         Process.put({:moji_think_carry, session_id}, think_carry)
 
         if text != "" do
-          emit_thinking_delta(text, session_id)
+          emit_thinking_delta(text, session_id, coalescer)
           watchdog_observe(session_id, caller, :reasoning, text)
         end
 
@@ -1061,6 +1155,7 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
     opts = if model, do: Keyword.put(opts, :model, model), else: opts
     opts = maybe_put_service_tier(opts, state)
     opts = maybe_put_session(opts, session_id)
+    opts = maybe_put_request_profile(opts)
     opts = OptimalSystemAgent.Agent.SubagentCloudPolicy.request_opts(opts, state)
 
     # TEMP measurement instrumentation (OSA_CONTEXT_TRACE=1). No-op when unset.
@@ -1072,6 +1167,10 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
     # reset the `:text_delta` arm uses — the provider just calls it from the wire
     # chunk point. A stream with any bytes flowing then never false-times-out.
     opts = Keyword.put(opts, :heartbeat, heartbeat)
+
+    # Transport scaffolding (no-op unless WebSocket transport is enabled and
+    # the provider supports it; SSE remains the default transport).
+    _ = maybe_preconnect_transport(provider, opts)
 
     Process.put(:osa_stream_start_time, System.monotonic_time(:millisecond))
 
@@ -1326,6 +1425,14 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
       0 -> :ok
     end
 
+    # Flush any coalesced deltas (covers cancel/timeout/error exits too) and
+    # retire the coalescer process before returning.
+    DeltaCoalescer.stop(coalescer)
+
+    # Record connection reuse for the transport pool (scaffolding; no-op when
+    # the WebSocket transport is disabled).
+    _ = maybe_release_transport(provider, opts)
+
     # Record provider telemetry
     stream_duration =
       System.monotonic_time(:millisecond) -
@@ -1382,6 +1489,22 @@ defmodule OptimalSystemAgent.Agent.Loop.LLMClient do
 
   # Partial streamed text accumulated by the text_delta callback (reverse
   # iodata rows in :osa_stream_partial), joined for interrupt persistence.
+  defp maybe_preconnect_transport(provider, opts) do
+    OptimalSystemAgent.Providers.Transport.preconnect(provider, opts)
+  rescue
+    _ -> :ok
+  catch
+    _, _ -> :ok
+  end
+
+  defp maybe_release_transport(provider, opts) do
+    OptimalSystemAgent.Providers.Transport.release(provider, opts)
+  rescue
+    _ -> :ok
+  catch
+    _, _ -> :ok
+  end
+
   defp partial_text(session_id) do
     case :ets.lookup(:osa_stream_partial, session_id) do
       [{^session_id, acc}] when is_list(acc) ->

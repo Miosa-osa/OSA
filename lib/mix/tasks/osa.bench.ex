@@ -58,6 +58,7 @@ defmodule Mix.Tasks.Osa.Bench do
     root: :string,
     list: :boolean,
     compare: :boolean,
+    cu: :boolean,
     fail_on_regression: :boolean
   ]
 
@@ -72,7 +73,19 @@ defmodule Mix.Tasks.Osa.Bench do
     cond do
       opts[:compare] -> compare(args, opts)
       opts[:list] -> list(opts)
+      opts[:cu] -> cu_bench()
       true -> bench(opts)
+    end
+  end
+
+  defp cu_bench do
+    case OptimalSystemAgent.Harness.Bench.CuBench.run_cli([]) do
+      {true, lines} ->
+        Enum.each(lines, &IO.puts/1)
+
+      {false, lines} ->
+        Enum.each(lines, &IO.puts/1)
+        exit({:shutdown, 1})
     end
   end
 

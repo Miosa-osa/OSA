@@ -1,0 +1,49 @@
+{
+  "schema": "osa-cu-bench-baseline/1",
+  "recorded_at": "2026-12-22T00:00:00Z",
+  "notes": "SkyBench port baseline. macos_exec counts the deterministic tasks that run everywhere; live macOS host tasks are gated behind OSA_CU_LIVE=1 and run in addition.",
+  "suites": {
+    "natural_speech": {
+      "passed": 47,
+      "total": 47,
+      "accuracy_pct": 100.0,
+      "p50_ms": 0.05
+    },
+    "retina_grounding": {
+      "passed": 30,
+      "total": 30,
+      "accuracy_pct": 100.0,
+      "p50_ms": 3.0
+    },
+    "policy_compaction_motor": {
+      "passed": 26,
+      "total": 26,
+      "accuracy_pct": 100.0,
+      "p50_ms": 0.04
+    },
+    "cua_features": {
+      "passed": 24,
+      "total": 24,
+      "accuracy_pct": 100.0,
+      "p50_ms": 0.16
+    },
+    "macos_exec": {
+      "passed": 4,
+      "total": 4,
+      "accuracy_pct": 100.0,
+      "p50_ms": null
+    }
+  },
+  "cu_bench": {
+    "tasks": 6,
+    "passed": 6,
+    "total_llm_calls": 21,
+    "total_tool_calls": 15,
+    "total_screenshot_bytes": 136
+  },
+  "guards": {
+    "prefix_tokens_max": 3200,
+    "action_latency_p95_ms_max": 150.0,
+    "action_latency_max_ms_max": 250.0
+  }
+}

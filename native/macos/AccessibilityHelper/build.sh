@@ -20,6 +20,11 @@ swiftc $OPT_FLAGS \
   -framework ApplicationServices \
   -framework AppKit \
   -framework CoreGraphics \
+  -framework Vision \
+  -framework ScreenCaptureKit \
+  -framework ImageIO \
+  -framework CoreMedia \
+  -framework CoreVideo \
   "${SCRIPT_DIR}/main.swift" \
   -o "$BINARY"
 

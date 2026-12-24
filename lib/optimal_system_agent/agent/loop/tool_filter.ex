@@ -17,6 +17,7 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolFilter do
   require Logger
   alias OptimalSystemAgent.Agent.FastPath
   alias OptimalSystemAgent.Agent.DelegationPolicy
+  alias OptimalSystemAgent.Agent.ComputerUseProfile
 
   # Maximum delegation nesting depth. A subagent at this depth has its
   # spawning tools (delegate/create_agent) stripped so it cannot fork more
@@ -57,6 +58,7 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolFilter do
     |> apply_delegation_depth_guard(state)
     |> apply_delegation_policy(state)
     |> apply_computer_use_focus(state)
+    |> apply_computer_use_profile(state)
     |> FastPath.select_tools(state)
     |> apply_small_window_budget(state)
     |> repin_discovered(state)
@@ -446,9 +448,24 @@ defmodule OptimalSystemAgent.Agent.Loop.ToolFilter do
   # A real conversational fast path has to key on what the message ASKS for,
   # not how long it is, so it is not being re-implemented here on a bad signal.
 
+  # Slim 6-tool profile for computer-use sessions (computer_use, task_write,
+  # script, ask_user, tool_search, use_tool). Keeps the schema prefix small
+  # while `tool_search`/`use_tool`/`script` retain access to every other tool.
+  defp apply_computer_use_profile(tools, state) do
+    ComputerUseProfile.select_tools(tools, state)
+  end
+
   defp apply_computer_use_focus([], _state), do: []
 
   defp apply_computer_use_focus(tools, state) do
+    if ComputerUseProfile.active?(state) do
+      tools
+    else
+      apply_computer_use_focus_legacy(tools, state)
+    end
+  end
+
+  defp apply_computer_use_focus_legacy(tools, state) do
     last_used_cu =
       Enum.any?(state.messages, fn msg ->
         msg[:name] == "computer_use" or

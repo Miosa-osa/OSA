@@ -130,7 +130,7 @@ defmodule OptimalSystemAgent.Agent.Safety.DangerousCommands do
   @type classified :: {:blocked, reason(), severity()} | :ok
 
   # Tool names whose primary argument is a shell command string.
-  @shell_tools ~w(shell_execute shell run_command bash code_sandbox repl)
+  @shell_tools ~w(shell_execute shell run_command bash code_sandbox repl exec_command)
 
   # Tool names that delete files/paths (primary argument is a path).
   @delete_tools ~w(file_delete)
@@ -348,8 +348,10 @@ defmodule OptimalSystemAgent.Agent.Safety.DangerousCommands do
 
   # A shell tool's command is in "command"/"code"; fall back to any string arg.
   defp shell_text(args) when is_map(args) do
+    # `chars` is stdin typed into a running `exec_command` shell: as much a
+    # command as the one that started it.
     val =
-      Map.get(args, "command") || Map.get(args, "code") ||
+      Map.get(args, "command") || Map.get(args, "chars") || Map.get(args, "code") ||
         Map.get(args, :command) || Map.get(args, :code) ||
         first_string(args)
 

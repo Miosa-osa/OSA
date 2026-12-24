@@ -205,6 +205,11 @@ config :optimal_system_agent,
   #
   # `verbose` still bypasses this entirely, and :max_tool_output_lines bounds
   # the other axis.
+  #
+  # Profile option (SP-10): set `tool_output_profile: :balanced` (24 KB) or
+  # `:generous` (32 KB) — or env OSA_TOOL_OUTPUT_PROFILE — to trade a larger
+  # per-result cap for fewer follow-up round trips on dense build/test output.
+  # Default stays :compact (16 KB). See `Agent.Loop.ToolOutputPolicy`.
   max_tool_output_bytes: 16_384,
 
   # Output caps that were formerly hardcoded module constants (gap #1), now
@@ -223,6 +228,20 @@ config :optimal_system_agent,
   compaction_warn: 0.80,
   compaction_aggressive: 0.85,
   compaction_emergency: 0.95,
+
+  # Background precomputed compaction (SP-8). When usage crosses
+  # `compaction_precompute_ratio` x compact_at (default 0.70), the summary is
+  # built in the background and applied at the next threshold crossing.
+  # Optional: compaction_precompute_ratio, proactive_compaction_precompute,
+  # compaction_precompute_max_failures, compaction_precompute_ttl_ms.
+  #
+  # Prompt/config catalog (opt-in, ETag refresh, disk-cached overrides for
+  # prompts/tool descriptions/compaction thresholds):
+  #   prompt_catalog_enabled: true, prompt_catalog_url: "https://..."
+  #
+  # Provider transport (SSE is always the default; WebSocket is opt-in):
+  #   provider_websocket_enabled: false,
+  #   provider_transport: %{openai_responses: :websocket}
 
   # Observability — OpenTelemetry GenAI export (primitive #30). Off by default:
   # no OTLP dependency is shipped, so this is an adapter seam. Set

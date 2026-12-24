@@ -94,10 +94,31 @@ defmodule OptimalSystemAgent.Agent.Loop.CompactionThresholds do
   @compact_at_share 0.85
 
   defp compact_at_share do
-    case Application.get_env(:optimal_system_agent, :compaction_compact_at_share) do
-      f when is_float(f) and f > 0.0 and f < 1.0 -> f
-      _ -> @compact_at_share
+    case catalog_override(:compact_at_share) do
+      f when is_float(f) and f > 0.0 and f < 1.0 ->
+        f
+
+      n when is_integer(n) and n > 0 and n < 100 ->
+        n / 100
+
+      _ ->
+        case Application.get_env(:optimal_system_agent, :compaction_compact_at_share) do
+          f when is_float(f) and f > 0.0 and f < 1.0 -> f
+          _ -> @compact_at_share
+        end
     end
+  end
+
+  # Model-owned catalog override (see `Agent.PromptCatalog`). Returns nil when
+  # the catalog is disabled or has no override, so compiled/app-env defaults
+  # are unchanged.
+  defp catalog_override(key) do
+    case OptimalSystemAgent.Agent.PromptCatalog.compaction_override(key) do
+      nil -> nil
+      value -> value
+    end
+  rescue
+    _ -> nil
   end
 
   # nil when unset: the model's whole window is operative.
@@ -316,15 +337,21 @@ defmodule OptimalSystemAgent.Agent.Loop.CompactionThresholds do
   end
 
   defp output_reserve do
-    configured =
-      Application.get_env(
-        :optimal_system_agent,
-        :compaction_output_reserve,
-        @max_output_reserve
-      )
+    case catalog_override(:output_reserve) do
+      n when is_integer(n) and n > 0 ->
+        n
 
-    if is_integer(configured) and configured > 0,
-      do: min(configured, @max_output_reserve),
-      else: @max_output_reserve
+      _ ->
+        configured =
+          Application.get_env(
+            :optimal_system_agent,
+            :compaction_output_reserve,
+            @max_output_reserve
+          )
+
+        if is_integer(configured) and configured > 0,
+          do: min(configured, @max_output_reserve),
+          else: @max_output_reserve
+    end
   end
 end

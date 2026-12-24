@@ -18,6 +18,7 @@ defmodule OptimalSystemAgent.Tools.Builtins.ComputerUse.Constants do
     resize_window move_window scroll_to
     left_click mouse_move middle_click left_mouse_down left_mouse_up hold_key
     left_click_drag cursor_position
+    act wait_for settle find zoom
   )a
   def valid_actions, do: @valid_actions
 

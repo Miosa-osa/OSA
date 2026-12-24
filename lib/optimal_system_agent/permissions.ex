@@ -80,7 +80,8 @@ defmodule OptimalSystemAgent.Permissions do
   # touch `.git/config` or a shell rc file without the bypass-immune prompt the
   # other write tools raise.
   @file_mutating_tools ~w(file_write file_edit file_transform multi_file_edit
-                          structural_edit file_create file_delete file_move)
+                          structural_edit file_create file_delete file_move
+                          apply_patch)
 
   # Shell startup files — writes here are bypass-immune safety asks.
   @shell_rc_files ~w(.bashrc .zshrc .profile .bash_profile .bash_login .bash_logout .zshenv .zprofile .zlogin)
@@ -1153,11 +1154,23 @@ defmodule OptimalSystemAgent.Permissions do
     Enum.filter(paths, &(is_binary(&1) and &1 != ""))
   end
 
+  # `apply_patch` names its targets inside the patch text.
+  defp file_paths_of(%{"patch" => patch}) when is_binary(patch), do: patch_paths(patch)
+  defp file_paths_of(%{"input" => patch}) when is_binary(patch), do: patch_paths(patch)
+
   defp file_paths_of(args) do
     case file_path_of(args) do
       p when is_binary(p) and p != "" -> [p]
       _ -> []
     end
+  end
+
+  # Read from the headers rather than the parsed hunks, so a patch that fails to
+  # parse still reports what it was aiming at.
+  defp patch_paths(patch) do
+    ~r/^\s*\*\*\* (?:Add File|Delete File|Update File|Move to): *(.+?)\s*$/m
+    |> Regex.scan(patch, capture: :all_but_first)
+    |> List.flatten()
   end
 
   # Byte positions of `char` in `bin` preceded by an EVEN number of

@@ -1055,6 +1055,30 @@ if v = System.get_env("OSA_TOOL_OUTPUT_MAX_CHARS") do
   end
 end
 
+# Opt-in switches, both off by default: tools that do not yet follow every
+# permission rule (`script`, `exec_command`, `harness_delegate`), and desktop
+# shortcuts that act without asking the model.
+for {var, key} <- [
+      {"OSA_EXPERIMENTAL_TOOLS", :experimental_tools_enabled},
+      {"OSA_REFLEX", :reflex_fast_path_enabled}
+    ],
+    System.get_env(var) in ["1", "true", "yes", "on"] do
+  config :optimal_system_agent, [{key, true}]
+end
+
+# Tool-output cap profile (SP-10): :compact (16 KB default), :balanced (24 KB),
+# :generous (32 KB). Only takes effect when explicitly set; an explicit
+# OSA_TOOL_OUTPUT_MAX_CHARS still wins when no profile is set.
+if v = System.get_env("OSA_TOOL_OUTPUT_PROFILE") do
+  case v |> String.trim() |> String.downcase() do
+    p when p in ~w(compact balanced generous) ->
+      config :optimal_system_agent, tool_output_profile: String.to_atom(p)
+
+    _ ->
+      :ok
+  end
+end
+
 # Formerly-hardcoded output caps, now env-overridable (gap #1). Defaults live in
 # config.exs (values unchanged); these only override when set.
 for {var, key} <- [
