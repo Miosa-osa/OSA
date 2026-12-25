@@ -119,6 +119,35 @@ defmodule OptimalSystemAgent.System.ErlexecOptionalTest do
     end
   end
 
+  describe "what the port program is started with" do
+    test "as root it is asked to stay root, and only root may be named" do
+      assert Erlexec.port_options(true) == [
+               root: true,
+               user: ~c"root",
+               limit_users: [~c"root"]
+             ]
+    end
+
+    test "as anybody else it asks for nothing" do
+      assert Erlexec.port_options(false) == []
+    end
+
+    test "a service without SHELL still gets one, because the port program exits without it" do
+      previous = System.get_env("SHELL")
+      status = :persistent_term.get(@status_key, :none)
+
+      on_exit(fn ->
+        if previous, do: System.put_env("SHELL", previous), else: System.delete_env("SHELL")
+        if status == :none, do: Erlexec.reset(), else: :persistent_term.put(@status_key, status)
+      end)
+
+      System.delete_env("SHELL")
+      Erlexec.reset()
+      assert Erlexec.ensure_started() in [:ok, {:error, :unsupported_os}]
+      assert System.get_env("SHELL") == "/bin/sh"
+    end
+  end
+
   describe "root?/0" do
     test "answers without raising" do
       assert is_boolean(Erlexec.root?())

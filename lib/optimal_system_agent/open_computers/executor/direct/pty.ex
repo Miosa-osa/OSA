@@ -10,7 +10,9 @@ defmodule OptimalSystemAgent.OpenComputers.Executor.Direct.Pty do
   The requested shell is validated against an allowlist from
   `~/.osa/open_computers.toml` (key `[pty] allowed_shells`).
 
-  Default allowlist (Unix): `["/bin/bash", "/bin/sh"]`
+  Default allowlist (Unix): bash, sh, zsh, fish and the account's own `$SHELL`.
+  The list keeps the platform from starting an arbitrary program as a "shell"; it is
+  not a sandbox, since any shell can run anything its user can.
   Default allowlist (Windows): `["powershell.exe", "cmd.exe"]` — Windows
   ConPTY support is not yet implemented; `pty_error :pty_unavailable` is
   returned for all Windows PTY requests. See TODO: issue #51.
@@ -19,15 +21,16 @@ defmodule OptimalSystemAgent.OpenComputers.Executor.Direct.Pty do
 
   Uses `:erlexec` (`{:erlexec, "~> 2.0"}`) for PTY spawning with
   `:pty`, `:stdin`, `:stdout`, `:monitor` options. Initial geometry is
-  set at spawn time. Resize (`pty_resize`) is forwarded via
-  `exec:send(os_pid, {:winsize, cols, rows})` if the erlexec version
-  supports it; otherwise the resize is silently accepted.
+  set at spawn time and changed with `:exec.winsz/3`. The shell is a login
+  shell, so it has the person's own PATH and aliases even when OSA was started
+  by launchd or systemd with a bare environment.
 
   ## Backpressure
 
-  Per-session output queue is capped at 4 MiB. If the browser relay is
-  slow, oldest chunks are dropped and a `pty_error :backpressure_overflow`
-  is emitted (session remains open).
+  At most 4 MiB of a session's output may wait to be sent. The session process
+  reports every chunk it sent with `output_sent/2`. When the connection is
+  slower than the shell, the chunk over the limit is dropped and a
+  `pty_error :backpressure_overflow` is emitted (session remains open).
 
   ## Wire protocol
 
@@ -53,8 +56,12 @@ defmodule OptimalSystemAgent.OpenComputers.Executor.Direct.Pty do
 
   # ── Default shell allowlists ─────────────────────────────────────────────────
 
-  @unix_default_shells ["/bin/bash", "/bin/sh"]
+  @unix_default_shells ["/bin/bash", "/bin/sh", "/bin/zsh", "/usr/bin/fish"]
   @windows_default_shells ["powershell.exe", "cmd.exe"]
+
+  # A new process sets its first size itself, a moment after it is started, and undoes a resize
+  # that arrived before that. So the wanted size is set again; the same size twice does nothing.
+  @settle_ms [150, 600, 2_000]
 
   # ── Public API ───────────────────────────────────────────────────────────────
 
@@ -66,6 +73,12 @@ defmodule OptimalSystemAgent.OpenComputers.Executor.Direct.Pty do
   @spec handle_frame(term()) :: :ok
   def handle_frame(frame) do
     GenServer.cast(__MODULE__, {:inbound, frame})
+  end
+
+  @doc "`bytes` of a session's output left the queue: sent to the platform, or dropped with the connection."
+  @spec output_sent(term(), non_neg_integer()) :: :ok
+  def output_sent(session_id, bytes) do
+    GenServer.cast(__MODULE__, {:output_sent, session_id, bytes})
   end
 
   # ── GenServer ────────────────────────────────────────────────────────────────
@@ -95,8 +108,11 @@ defmodule OptimalSystemAgent.OpenComputers.Executor.Direct.Pty do
           Map.put(state.sessions, session_id, %{
             os_pid: os_pid,
             port: port,
-            queued_bytes: 0
+            queued_bytes: 0,
+            size: {rows, cols}
           })
+
+        for wait <- @settle_ms, do: Process.send_after(self(), {:settle_size, session_id}, wait)
 
         {:noreply, %{state | sessions: new_sessions}}
 
@@ -132,21 +148,8 @@ defmodule OptimalSystemAgent.OpenComputers.Executor.Direct.Pty do
         {:noreply, state}
 
       %{os_pid: os_pid} ->
-        # Attempt resize via erlexec's winsize signal.
-        # Falls back silently if the erlexec version doesn't support it.
-        try do
-          :exec.send(os_pid, {:winsize, rows, cols})
-        rescue
-          e ->
-            Logger.warning("[OpenComputers.Pty] pty_resize failed: #{Exception.message(e)}")
-            :ok
-        catch
-          kind, reason ->
-            Logger.warning("[OpenComputers.Pty] pty_resize failed: #{inspect({kind, reason})}")
-            :ok
-        end
-
-        {:noreply, state}
+        set_size(os_pid, rows, cols)
+        {:noreply, put_in(state.sessions[session_id].size, {rows, cols})}
     end
   end
 
@@ -180,6 +183,17 @@ defmodule OptimalSystemAgent.OpenComputers.Executor.Direct.Pty do
 
   def handle_cast({:inbound, _frame}, state), do: {:noreply, state}
 
+  def handle_cast({:output_sent, session_id, bytes}, state) do
+    case state.sessions do
+      %{^session_id => session} ->
+        left = max(session.queued_bytes - bytes, 0)
+        {:noreply, put_in(state.sessions[session_id], %{session | queued_bytes: left})}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
   # ── Port / erlexec messages ──────────────────────────────────────────────────
 
   @impl true
@@ -198,8 +212,8 @@ defmodule OptimalSystemAgent.OpenComputers.Executor.Direct.Pty do
           {:pty_error, %{session_id: session_id, reason: :backpressure_overflow}}
         )
 
-        # Reset queue counter — session stays open
-        {:noreply, put_in(state.sessions[session_id].queued_bytes, 0)}
+        # The dropped chunk never joined the queue, so the count stays — session stays open
+        {:noreply, state}
       else
         FrameRouter.send_frame({:pty_output, %{session_id: session_id, data: data}})
         {:noreply, put_in(state.sessions[session_id].queued_bytes, new_queued)}
@@ -225,6 +239,13 @@ defmodule OptimalSystemAgent.OpenComputers.Executor.Direct.Pty do
 
   def handle_info({:DOWN, os_pid, :process, _, {:shutdown, _}}, state) do
     emit_pty_close(os_pid, 0, state)
+  end
+
+  def handle_info({:settle_size, session_id}, state) do
+    with %{os_pid: os_pid, size: {rows, cols}} <- state.sessions[session_id],
+         do: set_size(os_pid, rows, cols)
+
+    {:noreply, state}
   end
 
   def handle_info(_msg, state), do: {:noreply, state}
@@ -263,19 +284,24 @@ defmodule OptimalSystemAgent.OpenComputers.Executor.Direct.Pty do
           %{"key" => k, "value" => v} -> [{"#{k}", "#{v}"}]
           _ -> []
         end)
+        |> with_terminal_defaults()
 
       exec_opts =
         [
           :pty,
           :stdin,
           :stdout,
+          # Shells write their prompt to stderr, and without echo nobody sees what they type.
+          {:stderr, :stdout},
+          :pty_echo,
           :monitor,
           {:cd, to_charlist(Path.expand(cwd))},
-          {:winsz, {rows, cols}}
-        ] ++ if exec_env == [], do: [], else: [{:env, exec_env}]
+          {:winsz, {rows, cols}},
+          {:env, exec_env}
+        ]
 
       try do
-        case :exec.run(to_charlist(resolved) ++ ~c" -i", exec_opts) do
+        case :exec.run(to_charlist(resolved) ++ ~c" -l -i", exec_opts) do
           {:ok, _, os_pid} ->
             {:ok, os_pid, nil}
 
@@ -288,10 +314,26 @@ defmodule OptimalSystemAgent.OpenComputers.Executor.Direct.Pty do
         _, _ -> {:error, :spawn_failed}
       end
     else
-      {:error, _erlexec_reason} -> {:error, :exec_unavailable}
+      # One of the words the platform knows: it drops a frame with any other one, and the person
+      # would wait for a terminal that never comes instead of reading why.
+      {:error, _erlexec_reason} -> {:error, :pty_unavailable}
       false -> {:error, :shell_not_allowed}
       _ -> {:error, :shell_not_allowed}
     end
+  end
+
+  # A service has no terminal of its own, so the shell would start without a type (no colours,
+  # no clear, no editors) or with the one OSA itself was started from.
+  defp with_terminal_defaults(env) do
+    defaults =
+      [{"TERM", "xterm-256color"}] ++
+        if System.get_env("LANG") in [nil, ""], do: [{"LANG", default_locale()}], else: []
+
+    Enum.reject(defaults, fn {name, _} -> List.keymember?(env, name, 0) end) ++ env
+  end
+
+  defp default_locale do
+    if match?({:unix, :darwin}, :os.type()), do: "en_US.UTF-8", else: "C.UTF-8"
   end
 
   defp shell_allowed?(shell) do
@@ -349,7 +391,15 @@ defmodule OptimalSystemAgent.OpenComputers.Executor.Direct.Pty do
   defp default_allowed_shells do
     case :os.type() do
       {:win32, _} -> @windows_default_shells
-      _ -> @unix_default_shells
+      _ -> Enum.uniq(@unix_default_shells ++ List.wrap(own_shell()))
+    end
+  end
+
+  # Only a full path: this is what the account itself is set to start.
+  defp own_shell do
+    case System.get_env("SHELL") do
+      "/" <> _ = path -> path
+      _ -> nil
     end
   end
 
@@ -358,6 +408,15 @@ defmodule OptimalSystemAgent.OpenComputers.Executor.Direct.Pty do
       {:win32, _} -> "powershell.exe"
       _ -> "/bin/bash"
     end
+  end
+
+  defp set_size(os_pid, rows, cols) do
+    case :exec.winsz(os_pid, rows, cols) do
+      :ok -> :ok
+      other -> Logger.warning("[OC.Pty] resize failed: #{inspect(other)}")
+    end
+  catch
+    kind, reason -> Logger.warning("[OC.Pty] resize failed: #{inspect({kind, reason})}")
   end
 
   # Send input to the erlexec-managed OS process stdin (PTY input).
@@ -391,6 +450,13 @@ defmodule OptimalSystemAgent.OpenComputers.Executor.Direct.Pty do
     end)
   end
 
-  defp exit_status_to_code(status) when is_integer(status), do: status
+  # erlexec reports the raw wait status. A shell ended by a signal counts as 128 + signal.
+  defp exit_status_to_code(status) when is_integer(status) do
+    case :exec.status(status) do
+      {:status, code} -> code
+      {:signal, _name, _core?} -> 128 + rem(status, 128)
+    end
+  end
+
   defp exit_status_to_code(_), do: -1
 end

@@ -20,14 +20,14 @@ defmodule OptimalSystemAgent.System.Erlexec do
   container — for a feature (interactive PTY sessions) that a headless run never
   touches. The dependency is now declared `runtime: false` in `mix.exs` and
   shipped in the release with load-only mode, so nothing starts it implicitly;
-  this module starts it on first use and reports a clear, one-time diagnostic
-  when it cannot.
+  this module starts it on first use, as root with the explicit options that
+  requires, and reports a clear, one-time diagnostic when it cannot.
 
   ## Contract
 
   `ensure_started/0` is idempotent and never raises. It returns `:ok` when the
   application is running, `{:error, reason}` otherwise. Callers must degrade —
-  the PTY executor answers `{:error, :exec_unavailable}` — rather than crash.
+  the PTY executor answers `{:error, :pty_unavailable}` — rather than crash.
   """
 
   require Logger
@@ -113,7 +113,33 @@ defmodule OptimalSystemAgent.System.Erlexec do
     end
   end
 
+  # What the port program needs before it agrees to start. Two things a service often lacks:
+  #
+  #   * `SHELL`: launchd and systemd do not set it for every kind of unit, and the port program
+  #     exits without it.
+  #   * As root, an explicit request to stay root. Somebody who runs OSA as root already gives
+  #     root to every command it runs, so a terminal gives nothing more; refusing it only left
+  #     servers, where root is the usual account, without one.
+  @doc false
+  @spec port_options(boolean()) :: keyword()
+  def port_options(true), do: [root: true, user: ~c"root", limit_users: [~c"root"]]
+  def port_options(false), do: []
+
+  defp prepare_environment do
+    if System.get_env("SHELL") in [nil, ""], do: System.put_env("SHELL", "/bin/sh")
+
+    if root?() do
+      # erlexec reads USER, not the uid, to tell whether it needs sudo to become root.
+      System.put_env("USER", "root")
+      for {key, value} <- port_options(true), do: Application.put_env(@app, key, value)
+    end
+
+    :ok
+  end
+
   defp start_app do
+    prepare_environment()
+
     case Application.ensure_all_started(@app) do
       {:ok, _} ->
         :ok
@@ -143,8 +169,8 @@ defmodule OptimalSystemAgent.System.Erlexec do
     base = inspect(reason)
 
     if root?() do
-      "erlexec's port program refuses to run as root (#{base}) — this is expected " <>
-        "inside a container; run OSA as a non-root user if you need PTY sessions"
+      "erlexec's port program could not start as root (#{base}); terminals are off, " <>
+        "everything else works"
     else
       base
     end

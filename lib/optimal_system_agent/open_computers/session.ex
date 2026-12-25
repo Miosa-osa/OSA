@@ -40,6 +40,7 @@ defmodule OptimalSystemAgent.OpenComputers.Session do
   require Logger
 
   alias OptimalSystemAgent.OpenComputers.Config
+  alias OptimalSystemAgent.OpenComputers.Executor.Direct.Pty
   alias OptimalSystemAgent.OpenComputers.FrameRouter, as: GlobalFrameRouter
 
   alias OptimalSystemAgent.OpenComputers.Session.{
@@ -242,7 +243,10 @@ defmodule OptimalSystemAgent.OpenComputers.Session do
   # FrameRouter does: send(host_client_pid, {:send_frame, frame})
 
   def handle_info({:send_frame, frame}, %{phase: :active} = state) do
-    case send_term(state, frame) do
+    result = send_term(state, frame)
+    release_terminal_output(frame)
+
+    case result do
       {:ok, state} ->
         {:noreply, state}
 
@@ -258,6 +262,7 @@ defmodule OptimalSystemAgent.OpenComputers.Session do
 
   # If not :active (e.g. reconnecting), drop the frame and log.
   def handle_info({:send_frame, frame}, state) do
+    release_terminal_output(frame)
     Logger.debug("[OC.Session] dropping frame (phase=#{state.phase}): #{inspect(elem(frame, 0))}")
     {:noreply, state}
   end
@@ -392,6 +397,13 @@ defmodule OptimalSystemAgent.OpenComputers.Session do
         {:cont, acc}
     end)
   end
+
+  # Sent or dropped, the chunk has left the queue the terminal executor counts.
+  defp release_terminal_output({:pty_output, %{session_id: id, data: data}})
+       when is_binary(data),
+       do: Pty.output_sent(id, byte_size(data))
+
+  defp release_terminal_output(_frame), do: :ok
 
   defp apply_actions(actions, state) do
     Enum.reduce_while(actions, {:ok, state}, fn

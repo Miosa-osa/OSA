@@ -1,5 +1,5 @@
 defmodule OptimalSystemAgent.OpenComputers.Session.FrameRouterTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias OptimalSystemAgent.OpenComputers.Session.FrameRouter
 
@@ -52,6 +52,45 @@ defmodule OptimalSystemAgent.OpenComputers.Session.FrameRouterTest do
       info = %{new_token: "tok"}
       {actions, _state} = FrameRouter.handle({:grant_renewed, info}, @initial_state)
       assert actions == []
+    end
+  end
+
+  describe "handle/2 — terminal frames" do
+    # The executor is registered under its own name; stand in for it so the test
+    # sees exactly what the session hands over.
+    setup do
+      name = OptimalSystemAgent.OpenComputers.Executor.Direct.Pty
+
+      if is_nil(Process.whereis(name)) do
+        Process.register(self(), name)
+        :ok
+      else
+        {:ok, skip_delivery: true}
+      end
+    end
+
+    @frames [
+      {:pty_open_request,
+       %{session_id: "s1", shell: "/bin/bash", cols: 80, rows: 24, cwd: "~", env: []}},
+      {:pty_input, %{session_id: "s1", data: "ls\n"}},
+      {:pty_resize, %{session_id: "s1", cols: 132, rows: 43}},
+      {:pty_close, %{session_id: "s1", exit_code: nil}}
+    ]
+
+    test "an active session hands every terminal frame to the terminal executor", context do
+      active = %{phase: :active, grant_token: nil}
+
+      for frame <- @frames do
+        assert {[], ^active} = FrameRouter.handle(frame, active)
+
+        unless context[:skip_delivery],
+          do: assert_receive({:"$gen_cast", {:inbound, ^frame}}, 500)
+      end
+    end
+
+    test "nothing is opened before the platform has accepted this machine", context do
+      for frame <- @frames, do: assert({[], _} = FrameRouter.handle(frame, @initial_state))
+      unless context[:skip_delivery], do: refute_receive({:"$gen_cast", _}, 50)
     end
   end
 
